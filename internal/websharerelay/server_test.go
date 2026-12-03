@@ -236,6 +236,7 @@ func TestHostDisconnectClosesGuests(t *testing.T) {
 		t.Fatalf("guest: %v", err)
 	}
 	defer guest.Close()
+	waitForRelayStats(t, server.URL, 1, 1)
 
 	if err := host.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done")); err != nil {
 		t.Fatalf("host close write: %v", err)
