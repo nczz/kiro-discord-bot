@@ -50,6 +50,7 @@ diff -qr webshare-web/dist internal/websharerelay/webroot
 GO_TEST_ENV=(
   env
   -u KIRO_CLI
+  -u ALLOWED_CWD_ROOTS
   -u NATS_URL
   -u NATS_CREDS_FILE
   -u NATS_TOKEN
