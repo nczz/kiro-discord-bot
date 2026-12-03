@@ -131,8 +131,17 @@ func TestOpsReportTaskRejectsNonDailySchedule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewOpsReportTask(opsreport.Config{Transport: opsreport.TransportHTTPWebhook, Endpoint: "https://collector.example/reports", DisplayName: "deployment", DailyCron: "0 9 1 * *", Timezone: "UTC"}, store, &opsReportDepsStub{})
-	if err == nil || !strings.Contains(err.Error(), "48 hours") {
-		t.Fatalf("error = %v", err)
+	for _, expression := range []string{
+		"0 9 1 * *",
+		"0 9 * * 1-5",
+		"0 9 1,2,3 * *",
+		"0 9 * 1 *",
+	} {
+		t.Run(expression, func(t *testing.T) {
+			_, err := NewOpsReportTask(opsreport.Config{Transport: opsreport.TransportHTTPWebhook, Endpoint: "https://collector.example/reports", DisplayName: "deployment", DailyCron: expression, Timezone: "UTC"}, store, &opsReportDepsStub{})
+			if err == nil || !strings.Contains(err.Error(), "every calendar day") {
+				t.Fatalf("error = %v", err)
+			}
+		})
 	}
 }

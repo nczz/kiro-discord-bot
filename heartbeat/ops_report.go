@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,18 +63,26 @@ func NewOpsReportTask(config opsreport.Config, store *opsreport.StateStore, deps
 			return nil, fmt.Errorf("load OPS_REPORT_TIMEZONE: %w", err)
 		}
 	}
+	if err := validateDailyOpsReportCron(config.DailyCron); err != nil {
+		return nil, err
+	}
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	schedule, err := parser.Parse(config.DailyCron)
 	if err != nil {
 		return nil, fmt.Errorf("parse OPS_REPORT_DAILY_CRON: %w", err)
 	}
-	probe := time.Date(2026, 1, 1, 0, 0, 0, 0, loc)
-	first := schedule.Next(probe)
-	second := schedule.Next(first)
-	if first.IsZero() || second.IsZero() || second.Sub(first) > opsReportLookback {
-		return nil, errors.New("OPS_REPORT_DAILY_CRON must run at least once every 48 hours")
-	}
 	return &OpsReportTask{config: config, store: store, deps: deps, location: loc, schedule: schedule, now: time.Now}, nil
+}
+
+func validateDailyOpsReportCron(expression string) error {
+	fields := strings.Fields(expression)
+	if len(fields) != 5 {
+		return fmt.Errorf("parse OPS_REPORT_DAILY_CRON: expected exactly 5 fields")
+	}
+	if fields[2] != "*" || fields[3] != "*" || fields[4] != "*" {
+		return errors.New("OPS_REPORT_DAILY_CRON must run every calendar day")
+	}
+	return nil
 }
 
 func (t *OpsReportTask) Name() string               { return "ops_report" }

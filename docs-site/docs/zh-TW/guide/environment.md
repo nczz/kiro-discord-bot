@@ -187,7 +187,7 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 | `OPS_REPORT_TRANSPORT` | `discord_webhook` | 部署維運報表 sink；支援 `discord_webhook` 與 `http_webhook`。 |
 | `OPS_REPORT_ENDPOINT` | 空 | Sink endpoint；空值表示停用。Discord webhook URL 必須視為 secret。 |
 | `OPS_REPORT_DISPLAY_NAME` | 空 | 維運方管理、顯示於報表的部署名稱。設定 endpoint 時必填，不要求額外 instance ID。 |
-| `OPS_REPORT_DAILY_CRON` | `0 9 * * *` | 每日報表的五欄位排程；至少每 48 小時必須執行一次。 |
+| `OPS_REPORT_DAILY_CRON` | `0 9 * * *` | 每日報表的五欄位排程；日期、月份與星期欄位必須維持 `*`，確保每個日曆日都有報表時段。 |
 | `OPS_REPORT_TIMEZONE` | `USAGE_TIMEZONE`，再依序為 `CRON_TIMEZONE`、本機 | 排程與日／週／月邊界使用的時區。 |
 | `OPS_REPORT_BEARER_TOKEN` | 空 | `http_webhook` 可選的 bearer token；`discord_webhook` 不接受此設定。 |
 | `ATTACHMENT_RETAIN_DAYS` | `7` | 已下載 Discord attachment 保留天數。 |
