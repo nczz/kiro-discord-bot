@@ -30,6 +30,7 @@ bot/             → Discord gateway, slash commands, message routing
   notifier.go    → shared botNotifier (Notify+IsSilent) embedded by all adapters
   health_adapter → heartbeat.HealthDeps bridge
   cron_adapter   → heartbeat.CronDeps bridge
+  ops_report_adapter → heartbeat.OpsReportDeps bridge + runtime snapshot/audit
   thread_cleanup_adapter → heartbeat.ThreadCleanupDeps bridge
   channel_cleanup_adapter → heartbeat.ChannelCleanupDeps bridge
 channel/         → per-channel lifecycle
@@ -51,7 +52,9 @@ heartbeat/       → background task loop
   schedule.go    → natural language → cron/time parser
   thread_cleanup.go → idle thread agent eviction
   channel_cleanup.go → idle channel agent eviction
+  ops_report.go → persisted daily deployment report scheduling, retry, and deduplication
 cmd/mcp-discord/ → optional pure Discord REST MCP server + direct formatting/file/mention guards
+internal/opsreport/ → transport-neutral report model, persisted delivery state, Discord/generic HTTP webhook sinks
 scripts/         → repeatable local release/preflight checks
 docs/release.md  → release and deployment safety checklist
 .github/         → CI preflight workflow for push/PR checks
@@ -62,11 +65,11 @@ docs/release.md  → release and deployment safety checklist
 
 - handler 只做路由和轉發，業務邏輯在 channel/manager
 - acp/ 以外不直接操作 agent process
-- heartbeat/ 透過 interface (HealthDeps, GatewayDeps, CronDeps, ThreadCleanupDeps, ChannelCleanupDeps) 與 bot 解耦
+- heartbeat/ 透過 interface (HealthDeps, GatewayDeps, CronDeps, MonitorDeps, OpsReportDeps, ThreadCleanupDeps, ChannelCleanupDeps) 與 bot 解耦
 
 ## Design Principles（設計原則）
 
-- **Silent mode 是全域設計原則**：所有非使用者主動觸發的通知（idle cleanup、agent 斷線、health restart 等）都必須遵守 silent 設定。silent ON = 靜音，silent OFF = 顯示。
+- **Silent mode 適用 channel-targeted 背景通知**：idle cleanup、agent 斷線、health restart 等非使用者主動觸發且送回工作 channel 的通知必須遵守 silent。部署層維運報表是由 operator 明確設定 endpoint 才啟用的 out-of-band sink，不屬於任何工作 channel，因此以「endpoint 未設定即停用」作為 suppression boundary。
 - **Root AGENTS.md 是跨 agent 入口**：任何 agent 進入專案時先讀 repo root `AGENTS.md`，再依任務讀本檔、`360-review-handoff.md`、`decision-failure-patterns.md` 或 feature-specific docs。`.kiro/steering` 是 Kiro 深層 steering，不應成為唯一跨 engine 契約。
 - **BotConfig 嵌入 ManagerConfig**：新增 Manager 設定只需改 `ManagerConfig` + `main.go` 兩處，不需逐欄位複製。
 - **Adapter 共用 botNotifier**：所有 heartbeat adapter 嵌入 `botNotifier`，Notify / IsSilent 不重複實作。

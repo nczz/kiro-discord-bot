@@ -70,3 +70,30 @@ func TestLoadConfigAgentTimeoutDefaultsUnlimitedAndAllowsOverride(t *testing.T) 
 		t.Fatalf("timeouts = ask %d, A2A %d; want configured 7200/1800", cfg.AskTimeoutSec, cfg.A2A.TaskTimeoutSec)
 	}
 }
+
+func TestLoadConfigOpsReportDefaultsAndTimezoneFallback(t *testing.T) {
+	t.Setenv("DISCORD_TOKEN", "token")
+	t.Setenv("CRON_TIMEZONE", "Asia/Taipei")
+	t.Setenv("USAGE_TIMEZONE", "")
+	t.Setenv("OPS_REPORT_TRANSPORT", "")
+	t.Setenv("OPS_REPORT_ENDPOINT", "")
+	t.Setenv("OPS_REPORT_DISPLAY_NAME", "")
+	t.Setenv("OPS_REPORT_DAILY_CRON", "")
+	t.Setenv("OPS_REPORT_TIMEZONE", "")
+	t.Setenv("OPS_REPORT_BEARER_TOKEN", "")
+
+	cfg := loadConfig()
+	if cfg.OpsReport.Transport != "discord_webhook" || cfg.OpsReport.DailyCron != "0 9 * * *" || cfg.OpsReport.Timezone != "Asia/Taipei" {
+		t.Fatalf("OpsReport = %+v", cfg.OpsReport)
+	}
+
+	t.Setenv("OPS_REPORT_TRANSPORT", "http_webhook")
+	t.Setenv("OPS_REPORT_ENDPOINT", "https://collector.example/reports")
+	t.Setenv("OPS_REPORT_DISPLAY_NAME", "deployment")
+	t.Setenv("OPS_REPORT_TIMEZONE", "UTC")
+	t.Setenv("OPS_REPORT_BEARER_TOKEN", "secret")
+	cfg = loadConfig()
+	if cfg.OpsReport.Transport != "http_webhook" || cfg.OpsReport.Endpoint == "" || cfg.OpsReport.DisplayName != "deployment" || cfg.OpsReport.Timezone != "UTC" || cfg.OpsReport.BearerToken != "secret" {
+		t.Fatalf("OpsReport override = %+v", cfg.OpsReport)
+	}
+}

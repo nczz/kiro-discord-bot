@@ -183,10 +183,18 @@ Use the matching relay-side `RELAY_HOST_TOKEN_FILE` or `RELAY_HOST_TOKEN`. The p
 | `USAGE_LIMIT_DAILY_USD` | `0` | Per-user daily effective USD ceiling. `0` disables the daily gate. |
 | `USAGE_LIMIT_WEEKLY_USD` | `0` | Per-user weekly effective USD ceiling. `0` disables the weekly gate. |
 | `USAGE_LIMIT_MONTHLY_USD` | `0` | Per-user monthly effective USD ceiling. `0` disables the monthly gate. |
+| `OPS_REPORT_TRANSPORT` | `discord_webhook` | Deployment operations-report sink. Supported values are `discord_webhook` and `http_webhook`. |
+| `OPS_REPORT_ENDPOINT` | empty | Sink endpoint. Empty disables operations reporting. Treat this value as a secret when it is a Discord webhook URL. |
+| `OPS_REPORT_DISPLAY_NAME` | empty | Operator-managed deployment name shown in reports. Required when an endpoint is configured; no separate instance ID is required. |
+| `OPS_REPORT_DAILY_CRON` | `0 9 * * *` | Five-field schedule for the daily report. It must run at least once every 48 hours. |
+| `OPS_REPORT_TIMEZONE` | `USAGE_TIMEZONE`, then `CRON_TIMEZONE`, then local | Time zone used for scheduling and day/week/month boundaries. |
+| `OPS_REPORT_BEARER_TOKEN` | empty | Optional bearer token for `http_webhook`; invalid with `discord_webhook`. |
 | `ATTACHMENT_RETAIN_DAYS` | `7` | Retention for downloaded Discord attachments. |
 | `ATTACHMENT_MAX_MB` | `25` | Maximum attachment size accepted by the bot. |
 | `PREFLIGHT_MODE` | `warn` | ACP compatibility preflight mode. `strict` exits on failure, `skip` disables the check, and unknown values fall back to warn. |
 | `SKIP_PREFLIGHT` | empty | Any non-empty value skips ACP preflight. Prefer `PREFLIGHT_MODE=skip` for explicit configuration. |
+
+Operations reporting emits one transport-neutral report with day-to-date, week-to-date, and month-to-date usage plus content-free runtime health. It excludes prompts, responses, usernames, Discord IDs, local paths, and raw errors. `discord_webhook` converts the report to a localized Discord message with empty allowed mentions and confirmed delivery; `http_webhook` posts the canonical JSON directly. Each scheduled report receives an automatically generated `event_id`, retained across retries. Persistent local schedule state prevents duplicate execution after heartbeat ticks or restart. Delivery is at-least-once: an ambiguous network failure can still produce a recognizable duplicate with the same event ID.
 
 ## WebShare Bot
 

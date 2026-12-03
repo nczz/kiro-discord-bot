@@ -10,6 +10,7 @@ import (
 
 	"github.com/nczz/kiro-discord-bot/a2a"
 	"github.com/nczz/kiro-discord-bot/bot"
+	"github.com/nczz/kiro-discord-bot/internal/opsreport"
 	"github.com/nczz/kiro-discord-bot/internal/paths"
 )
 
@@ -54,6 +55,7 @@ type Config struct {
 	BotPeers             string
 	BotGMUserIDs         string
 	GatewayWatchdog      bot.GatewayWatchdogConfig
+	OpsReport            opsreport.Config
 	UsageCreditUSDRate   float64
 	UsageLimitDailyUSD   float64
 	UsageLimitWeeklyUSD  float64
@@ -117,6 +119,15 @@ func loadConfig() *Config {
 			StaleAfter:           time.Duration(envPositiveInt("DISCORD_GATEWAY_STALE_AFTER_SEC", 180)) * time.Second,
 			ReconnectTimeout:     time.Duration(envPositiveInt("DISCORD_GATEWAY_RECONNECT_TIMEOUT_SEC", 45)) * time.Second,
 			MaxReconnectAttempts: envPositiveInt("DISCORD_GATEWAY_MAX_RECONNECT_ATTEMPTS", 3),
+		},
+		OpsReport: opsreport.Config{
+			Transport:   envOr("OPS_REPORT_TRANSPORT", opsreport.TransportDiscordWebhook),
+			Endpoint:    envOr("OPS_REPORT_ENDPOINT", ""),
+			DisplayName: envOr("OPS_REPORT_DISPLAY_NAME", ""),
+			DailyCron:   envOr("OPS_REPORT_DAILY_CRON", opsreport.DefaultDailyCron),
+			Timezone:    envOr("OPS_REPORT_TIMEZONE", envOr("USAGE_TIMEZONE", envOr("CRON_TIMEZONE", ""))),
+			BearerToken: envOr("OPS_REPORT_BEARER_TOKEN", ""),
+			Timeout:     opsreport.DefaultTimeout,
 		},
 		UsageCreditUSDRate:   mustEnvFloat("USAGE_CREDIT_USD_RATE", 0),
 		UsageLimitDailyUSD:   mustEnvFloat("USAGE_LIMIT_DAILY_USD", 0),

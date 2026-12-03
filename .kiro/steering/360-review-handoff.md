@@ -106,6 +106,7 @@ Before writing new code, look for the established module that already owns the c
 | Channel/thread metadata | `internal/channelmeta`, bot metadata recorder | Reading message history just to infer names |
 | Text truncation / duration formatting | `internal/textutil` | Local truncation/duration helpers |
 | Audit and semantic events | `audit/`, manager/bot record helpers | Silent side effects without audit records |
+| Deployment operations reporting | `channel.UsageStore` aggregates, `heartbeat.OpsReportTask`, `internal/opsreport`, `bot/ops_report_adapter.go` | Agent/cron-generated reports, Discord-specific canonical payloads, plaintext endpoint/token logs, or per-channel silent state for an out-of-band sink |
 | Locale strings | `locale` package and `locale/lang/*.json` parity | Hard-coded user-facing English in Go paths |
 | ACP capability/session behavior | `acp/agent.go`, manager worker lifecycle | Calling kiro-cli directly outside the agent boundary |
 

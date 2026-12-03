@@ -184,10 +184,18 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 | `USAGE_LIMIT_DAILY_USD` | `0` | 每使用者每日 effective USD 上限。`0` 停用每日 gate。 |
 | `USAGE_LIMIT_WEEKLY_USD` | `0` | 每使用者每週 effective USD 上限。`0` 停用每週 gate。 |
 | `USAGE_LIMIT_MONTHLY_USD` | `0` | 每使用者每月 effective USD 上限。`0` 停用每月 gate。 |
+| `OPS_REPORT_TRANSPORT` | `discord_webhook` | 部署維運報表 sink；支援 `discord_webhook` 與 `http_webhook`。 |
+| `OPS_REPORT_ENDPOINT` | 空 | Sink endpoint；空值表示停用。Discord webhook URL 必須視為 secret。 |
+| `OPS_REPORT_DISPLAY_NAME` | 空 | 維運方管理、顯示於報表的部署名稱。設定 endpoint 時必填，不要求額外 instance ID。 |
+| `OPS_REPORT_DAILY_CRON` | `0 9 * * *` | 每日報表的五欄位排程；至少每 48 小時必須執行一次。 |
+| `OPS_REPORT_TIMEZONE` | `USAGE_TIMEZONE`，再依序為 `CRON_TIMEZONE`、本機 | 排程與日／週／月邊界使用的時區。 |
+| `OPS_REPORT_BEARER_TOKEN` | 空 | `http_webhook` 可選的 bearer token；`discord_webhook` 不接受此設定。 |
 | `ATTACHMENT_RETAIN_DAYS` | `7` | 已下載 Discord attachment 保留天數。 |
 | `ATTACHMENT_MAX_MB` | `25` | Bot 接受的最大 attachment 大小。 |
 | `PREFLIGHT_MODE` | `warn` | ACP 相容性 preflight 模式。`strict` 失敗即退出，`skip` 停用檢查，不明值會退回 warn。 |
 | `SKIP_PREFLIGHT` | 空 | 任意非空值都會跳過 ACP preflight。建議用 `PREFLIGHT_MODE=skip` 表達明確意圖。 |
+
+維運報表每次產生一份 transport-neutral payload，包含今日、本週、本月截至當下的用量，以及不含內容的 runtime health。Payload 不包含 prompts、responses、usernames、Discord IDs、本機路徑或原始錯誤。`discord_webhook` 會轉成 localized Discord 訊息、停用 mentions 並等待投遞確認；`http_webhook` 直接 POST canonical JSON。每個排程報表會自動取得 `event_id`，重試時沿用；持久化的本機排程狀態避免 heartbeat 重複 tick 或 restart 重複執行。投遞語意是 at-least-once；網路結果不明時仍可能產生具相同 event ID、可辨識的重複訊息。
 
 ## WebShare Bot
 

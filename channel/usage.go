@@ -149,6 +149,34 @@ type UsageHealth struct {
 	SchemaVersion, Records, FailedImports int
 	Error                                 string
 }
+
+// UsageOpsSnapshot is a deployment-wide, content-free usage summary for
+// operational reporting. It intentionally contains no Discord identifiers.
+type UsageOpsSnapshot struct {
+	GeneratedAt  time.Time
+	Location     *time.Location
+	DayToDate    UsageOpsWindow
+	WeekToDate   UsageOpsWindow
+	MonthToDate  UsageOpsWindow
+	MonthEngines []UsageHistoryCount
+	MonthSources []UsageHistoryCount
+}
+
+type UsageOpsWindow struct {
+	Start        time.Time
+	End          time.Time
+	Turns        int
+	SuccessTurns int
+	ErrorTurns   int
+	OtherTurns   int
+	Users        int
+	Targets      int
+	MeteredTurns int
+	Credits      float64
+	CostUSD      float64
+	DurationMs   int64
+	ContextUsage float64
+}
 type UsageLimitConfig struct {
 	CreditUSDRate float64
 	DailyUSD      float64
@@ -310,6 +338,128 @@ func (s *UsageStore) Health() UsageHealth {
 		h.Error = "legacy import failed"
 	}
 	return h
+}
+
+// OpsSnapshot returns deployment-wide day-to-date, week-to-date, and
+// month-to-date usage. Aggregation stays in SQLite so report generation does
+// not load row-level identifiers or content into memory.
+func (s *UsageStore) OpsSnapshot(now time.Time) (UsageOpsSnapshot, error) {
+	if s == nil || s.db == nil {
+		return UsageOpsSnapshot{}, errors.New("usage store not configured")
+	}
+	loc := s.Location()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.In(loc)
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	weekStart := dayStart.AddDate(0, 0, -int((int(dayStart.Weekday())+6)%7))
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+
+	day, err := s.queryOpsWindow(dayStart, now)
+	if err != nil {
+		return UsageOpsSnapshot{}, err
+	}
+	week, err := s.queryOpsWindow(weekStart, now)
+	if err != nil {
+		return UsageOpsSnapshot{}, err
+	}
+	month, err := s.queryOpsWindow(monthStart, now)
+	if err != nil {
+		return UsageOpsSnapshot{}, err
+	}
+	engines, err := s.queryOpsBuckets("engine", monthStart, now)
+	if err != nil {
+		return UsageOpsSnapshot{}, err
+	}
+	sources, err := s.queryOpsBuckets("source", monthStart, now)
+	if err != nil {
+		return UsageOpsSnapshot{}, err
+	}
+	return UsageOpsSnapshot{
+		GeneratedAt:  now,
+		Location:     loc,
+		DayToDate:    day,
+		WeekToDate:   week,
+		MonthToDate:  month,
+		MonthEngines: engines,
+		MonthSources: sources,
+	}, nil
+}
+
+func (s *UsageStore) queryOpsWindow(start, end time.Time) (UsageOpsWindow, error) {
+	window := UsageOpsWindow{Start: start, End: end}
+	err := s.db.QueryRow(`
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT CASE
+				WHEN user_id <> '' THEN 'id:' || user_id
+				WHEN username <> '' THEN 'legacy:' || username
+				ELSE 'usage:' || usage_id
+			END),
+			COUNT(DISTINCT CASE
+				WHEN thread_id <> '' THEN 'thread:' || thread_id
+				WHEN channel_id <> '' THEN 'channel:' || channel_id
+				ELSE NULL
+			END),
+			COALESCE(SUM(CASE WHEN metering_supported THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(credits), 0),
+			COALESCE(SUM(cost_usd), 0),
+			COALESCE(SUM(duration_ms), 0),
+			COALESCE(SUM(context_usage), 0)
+		FROM usage_records
+		WHERE occurred_at >= ? AND occurred_at <= ?`,
+		formatUsageDBTime(start), formatUsageDBTime(end),
+	).Scan(
+		&window.Turns,
+		&window.SuccessTurns,
+		&window.ErrorTurns,
+		&window.Users,
+		&window.Targets,
+		&window.MeteredTurns,
+		&window.Credits,
+		&window.CostUSD,
+		&window.DurationMs,
+		&window.ContextUsage,
+	)
+	if err != nil {
+		return UsageOpsWindow{}, err
+	}
+	window.OtherTurns = window.Turns - window.SuccessTurns - window.ErrorTurns
+	return window, nil
+}
+
+func (s *UsageStore) queryOpsBuckets(column string, start, end time.Time) ([]UsageHistoryCount, error) {
+	if column != "engine" && column != "source" {
+		return nil, fmt.Errorf("unsupported usage bucket %q", column)
+	}
+	rows, err := s.db.Query(
+		`SELECT CASE WHEN TRIM(`+column+`) = '' THEN 'unknown' ELSE `+column+` END, COUNT(*)
+		 FROM usage_records
+		 WHERE occurred_at >= ? AND occurred_at <= ?
+		 GROUP BY 1
+		 ORDER BY 2 DESC, 1 ASC
+		 LIMIT 10`,
+		formatUsageDBTime(start), formatUsageDBTime(end),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageHistoryCount
+	for rows.Next() {
+		var bucket UsageHistoryCount
+		if err := rows.Scan(&bucket.Name, &bucket.Records); err != nil {
+			return nil, err
+		}
+		out = append(out, bucket)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *UsageStore) importLegacyFiles() error {

@@ -118,6 +118,7 @@ func main() {
 		BotPeers:           cfg.BotPeers,
 		GMUserIDs:          cfg.BotGMUserIDs,
 		GatewayWatchdog:    cfg.GatewayWatchdog,
+		OpsReport:          cfg.OpsReport,
 		Audit: audit.Config{
 			Enabled:       cfg.AuditEnabled,
 			DBPath:        cfg.AuditDBPath,

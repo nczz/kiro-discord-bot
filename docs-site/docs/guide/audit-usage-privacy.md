@@ -68,6 +68,12 @@ The report windows are:
 - This week from Monday local midnight.
 - This month from the first day local midnight.
 
+## Centralized Operations Reports
+
+When `OPS_REPORT_ENDPOINT` is configured, the deployment sends one scheduled aggregate containing today-to-date, week-to-date, and month-to-date usage across the deployment. The same report includes bot version, uptime, Gateway health, agent/queue counts, usage-database health, metering coverage, and engine/source totals. Kiro credits and OMP direct USD remain separate units.
+
+The canonical report is transport-neutral. `discord_webhook` renders it for Discord, while `http_webhook` sends the JSON object directly to an operator-controlled collector. `OPS_REPORT_DISPLAY_NAME` is the operator-managed source label; each report gets an automatic `event_id` that remains stable across retries. Reports exclude prompts, responses, usernames, Discord IDs, local paths, and raw errors. Detailed user-level investigation remains local through `/usage-history`.
+
 Use `USAGE_RETENTION_MONTHS` to prune old rows from the online SQLite database. The default `0` retains all online usage rows. This setting does not delete archived legacy JSONL migration backups.
 
 Usage limits are optional per-user effective USD gates. The bot checks the current day, week, and month totals before starting new agent work; if a configured ceiling is already reached, the job is rejected without adding usage. OMP USD cost counts directly, and Kiro credits count as `credits * USAGE_CREDIT_USD_RATE`. IDs in `BOT_GM_USER_IDS` bypass these gates.

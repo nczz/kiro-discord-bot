@@ -15,6 +15,7 @@ import (
 	"github.com/nczz/kiro-discord-bot/audit"
 	"github.com/nczz/kiro-discord-bot/channel"
 	"github.com/nczz/kiro-discord-bot/heartbeat"
+	"github.com/nczz/kiro-discord-bot/internal/opsreport"
 	"github.com/nczz/kiro-discord-bot/internal/paths"
 	"github.com/nczz/kiro-discord-bot/internal/skills"
 	"github.com/nczz/kiro-discord-bot/stt"
@@ -33,6 +34,10 @@ type Bot struct {
 	cronTask                      *heartbeat.CronTask
 	monitorStore                  *heartbeat.MonitorStore
 	monitorTask                   *heartbeat.MonitorTask
+	opsReportConfig               opsreport.Config
+	opsReportSink                 opsreport.Sink
+	opsReportStore                *opsreport.StateStore
+	opsReportTask                 *heartbeat.OpsReportTask
 	auditRecorder                 *audit.Recorder
 	skillsStore                   *skills.Store
 	a2aNode                       *a2a.Node
@@ -112,6 +117,7 @@ type BotConfig struct {
 	A2ANode            *a2a.Node
 	WebShare           WebShareConfig
 	GatewayWatchdog    GatewayWatchdogConfig
+	OpsReport          opsreport.Config
 }
 
 func NewFromConfig(cfg BotConfig) (*Bot, error) {
@@ -122,6 +128,23 @@ func NewFromConfig(cfg BotConfig) (*Bot, error) {
 	cfg.ManagerConfig.GMUserIDs = cfg.GMUserIDs
 	cfg.DataDir = dataDir
 	cfg.ManagerConfig.DataDir = dataDir
+	cfg.OpsReport = cfg.OpsReport.Normalized()
+	if err := cfg.OpsReport.Validate(); err != nil {
+		return nil, err
+	}
+	var opsReportSink opsreport.Sink
+	var opsReportStore *opsreport.StateStore
+	if cfg.OpsReport.Enabled() {
+		sink, err := opsreport.NewWebhookSink(cfg.OpsReport)
+		if err != nil {
+			return nil, err
+		}
+		opsReportSink = sink
+		opsReportStore, err = opsreport.OpenStateStore(cfg.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("open ops report state: %w", err)
+		}
+	}
 
 	ds, err := discordgo.New("Bot " + cfg.DiscordToken)
 	if err != nil {
@@ -217,6 +240,9 @@ func NewFromConfig(cfg BotConfig) (*Bot, error) {
 		webshareWebhookByChannel: make(map[string]webshareWebhookCredential),
 		webshareWebhookIDs:       make(map[string]bool),
 		discussionContext:        newDiscordDiscussionContextCache(),
+		opsReportConfig:          cfg.OpsReport,
+		opsReportSink:            opsReportSink,
+		opsReportStore:           opsReportStore,
 	}
 	if cfg.STTEnabled && cfg.STTAPIKey != "" {
 		b.sttClient = stt.New(cfg.STTProvider, cfg.STTAPIKey, cfg.STTModel, cfg.STTLanguage)
@@ -258,6 +284,24 @@ func NewFromConfig(cfg BotConfig) (*Bot, error) {
 	monitorTask.RecalcAll()
 	hb.Register(monitorTask)
 	b.monitorTask = monitorTask
+	if cfg.OpsReport.Enabled() {
+		opsTask, err := heartbeat.NewOpsReportTask(cfg.OpsReport, opsReportStore, &opsReportAdapter{bot: b})
+		if err != nil {
+			manager.StopAll()
+			if b.auditRecorder != nil {
+				b.auditRecorder.Close()
+			}
+			if b.skillsStore != nil {
+				_ = b.skillsStore.Close()
+			}
+			if b.webshareStore != nil {
+				_ = b.webshareStore.Close()
+			}
+			return nil, err
+		}
+		hb.Register(opsTask)
+		b.opsReportTask = opsTask
+	}
 	hb.Register(heartbeat.NewThreadCleanupTask(&threadCleanupAdapter{n}, cfg.ThreadAgentIdleSec, cfg.ThreadAgentMax))
 	hb.Register(heartbeat.NewChannelCleanupTask(&channelCleanupAdapter{n}, cfg.ChannelAgentIdleSec))
 	if cfg.A2A.Enabled() {

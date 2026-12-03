@@ -122,6 +122,41 @@ Verification:
 
 - Regression tests should cover default ignore, enabled + leading mention acceptance, missing/non-leading mention rejection, persistence, command status hint, and runtime routing past the bot-authored message gate.
 
+### Deployment Operations Reports Are Transport-Neutral Out-Of-Band Egress
+
+Decision:
+
+- Deployment operations reports use a canonical content-free payload owned by `internal/opsreport`. `discord_webhook` is the default sink adapter, while `http_webhook` posts the same canonical JSON to an operator-controlled endpoint.
+- `OPS_REPORT_DISPLAY_NAME` is the configured source label. No mandatory instance ID is introduced; every scheduled report instead receives a persisted random `event_id` that remains stable across retries.
+
+Context:
+
+- Operators need each independent bot deployment to publish current day/week/month usage and runtime health into a central operations destination.
+- Existing cron and monitor jobs invoke ACP agents, require channel context, consume metering, and produce nondeterministic output. They are the wrong layer for deterministic deployment telemetry.
+- A report endpoint is explicitly configured by the deployment operator and is not associated with a work channel.
+
+Rejected alternatives:
+
+- Hard-coding the report model to Discord webhook `content` or `embeds` was rejected because it prevents generic collectors and future sinks from consuming a stable schema.
+- Reusing cron/monitor prompts was rejected because it adds agent cost, channel/CWD dependencies, and nondeterministic output.
+- A mandatory deployment instance ID was rejected for the current operator-managed model; display name is sufficient for source recognition, while `event_id` handles retry correlation.
+- Applying a work channel's silent state was rejected because the sink is deployment-level and has no authenticated channel owner. An unset endpoint is the explicit disabled state.
+
+Current scope:
+
+- One daily schedule emits day-to-date, week-to-date, and month-to-date usage, deployment runtime counters, Gateway state, and data-quality signals.
+- Reports omit prompts, responses, usernames, Discord IDs, local paths, endpoint credentials, and raw internal errors.
+- Delivery is at-least-once with persisted schedule/pending state, bounded retry, empty Discord allowed mentions, delivery audit events, and no historical flood on first enablement.
+
+Future trigger:
+
+- Add an optional stable source ID only when a collector must correlate renamed or reinstalled deployments.
+- Add another sink as a new `opsreport.Sink` adapter; do not change the canonical report into a destination-specific payload.
+
+Verification:
+
+- Regression tests must cover usage windows, transport payloads, mention suppression, endpoint redaction, retry classification, stable event IDs across retries, first-start suppression, restart state, localized Discord rendering, and bot runtime adaptation.
+
 
 ### WebShare Relay Is Delegated Discord Target Control, Not User Identity Emulation
 

@@ -739,6 +739,7 @@ func (b *Bot) doctor(ctx context.Context, channelID, targetID string) string {
 		}
 	}
 	sb.WriteString(b.gatewayDoctorSummary())
+	sb.WriteString(b.opsReportDoctorSummary())
 
 	sb.WriteString(b.doctorDiscordPermissions(channelID, targetID))
 	sb.WriteString(b.doctorBotPeers(targetID))

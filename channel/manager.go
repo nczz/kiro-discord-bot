@@ -1230,6 +1230,22 @@ func (m *Manager) UsageLocation() *time.Location {
 	return m.usage.Location()
 }
 
+// UsageOpsSnapshot returns a deployment-wide aggregate without row-level
+// Discord identifiers.
+func (m *Manager) UsageOpsSnapshot(now time.Time) (UsageOpsSnapshot, error) {
+	if m == nil || m.usage == nil {
+		return UsageOpsSnapshot{}, errors.New("usage store not configured")
+	}
+	return m.usage.OpsSnapshot(now)
+}
+
+func (m *Manager) UsageHealth() UsageHealth {
+	if m == nil || m.usage == nil {
+		return UsageHealth{Error: "not configured"}
+	}
+	return m.usage.Health()
+}
+
 func (m *Manager) doctorUsage() string {
 	if m == nil || m.usage == nil {
 		return L.Get("doctor.usage.error")
@@ -3100,6 +3116,46 @@ func (m *Manager) ActiveSessions() []struct{ ChannelID, AgentName string } {
 		}
 	}
 	return out
+}
+
+type RuntimeStatsSnapshot struct {
+	ActiveChannelAgents int
+	ActiveThreadAgents  int
+	BusyWorkers         int
+	QueuedJobs          int
+}
+
+// RuntimeStats returns content-free deployment counters for operational
+// reporting. Queue depth excludes the currently executing job.
+func (m *Manager) RuntimeStats() RuntimeStatsSnapshot {
+	if m == nil {
+		return RuntimeStatsSnapshot{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stats := RuntimeStatsSnapshot{ActiveChannelAgents: len(m.agents)}
+	for _, worker := range m.workers {
+		if worker == nil {
+			continue
+		}
+		stats.QueuedJobs += worker.QueueLen()
+		if worker.IsActive() {
+			stats.BusyWorkers++
+		}
+	}
+	for _, entry := range m.threadAgents {
+		if entry == nil {
+			continue
+		}
+		stats.ActiveThreadAgents++
+		if entry.worker != nil {
+			stats.QueuedJobs += entry.worker.QueueLen()
+			if entry.worker.IsActive() {
+				stats.BusyWorkers++
+			}
+		}
+	}
+	return stats
 }
 
 // CheckAgent returns an error if the agent is not alive.

@@ -25,6 +25,8 @@ func TestDoctorRuntimeOverviewDoesNotLeakRawEnvironmentValues(t *testing.T) {
 	t.Setenv("NATS_TOKEN", "nats-token-secret-value")
 	t.Setenv("NATS_CREDS_FILE", "/raw/env/nats.creds")
 	t.Setenv("NATS_TLS_CA_FILE", "/raw/env/ca.pem")
+	t.Setenv("OPS_REPORT_ENDPOINT", "https://discord.com/api/webhooks/123/secret-token")
+	t.Setenv("OPS_REPORT_BEARER_TOKEN", "ops-report-bearer-secret")
 	dir := t.TempDir()
 	m := NewManager(ManagerConfig{
 		KiroCLIPath:         "kiro-cli",
@@ -58,6 +60,8 @@ func TestDoctorRuntimeOverviewDoesNotLeakRawEnvironmentValues(t *testing.T) {
 		"/raw/env/omp-session",
 		"/raw/env/nats.creds",
 		"/raw/env/ca.pem",
+		"https://discord.com/api/webhooks/123/secret-token",
+		"ops-report-bearer-secret",
 	} {
 		if strings.Contains(got, notWant) {
 			t.Fatalf("doctor runtime overview leaked %q:\n%s", notWant, got)
@@ -73,6 +77,8 @@ func TestDoctorRuntimeOverviewDoesNotLeakRawEnvironmentValues(t *testing.T) {
 		filepath.Join(dir, "omp-agent-runtime", "sessions"),
 		"`NATS_TOKEN`: set (redacted)",
 		"`NATS_CREDS_FILE`: set (redacted)",
+		"`OPS_REPORT_ENDPOINT`: set (redacted)",
+		"`OPS_REPORT_BEARER_TOKEN`: set (redacted)",
 		"(effective: `configured`)",
 	} {
 		if !strings.Contains(got, want) {

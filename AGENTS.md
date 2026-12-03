@@ -34,6 +34,7 @@ If these sources conflict, stop and report the conflict. Do not invent behavior 
 - `heartbeat/` owns cron, reminders, cleanup, and background maintenance through interfaces.
 - `internal/botmcp/`, `mcpproxy/`, and `cmd/mcp-discord/` own MCP tools and policy boundaries.
 - `internal/discordfmt`, `internal/secrets`, `internal/botegress`, and established bot/channel helpers own Discord output formatting, redaction, and safe delivery.
+- `internal/opsreport` owns the transport-neutral deployment report contract, persisted delivery state, and webhook sink adapters. Discord rendering remains localized and must reuse `internal/discordfmt`.
 
 ## Discord output and i18n
 
