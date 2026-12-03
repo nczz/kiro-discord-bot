@@ -60,6 +60,61 @@ func messageMentionsUser(m *discordgo.MessageCreate, content, userID string) boo
 	return false
 }
 
+func leadingMentionedUserID(content string) string {
+	content = strings.TrimSpace(content)
+	if !strings.HasPrefix(content, "<@") {
+		return ""
+	}
+	end := strings.IndexByte(content, '>')
+	if end < 3 {
+		return ""
+	}
+	id := strings.TrimPrefix(content[2:end], "!")
+	if id == "" || strings.HasPrefix(id, "&") {
+		return ""
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return id
+}
+
+func messageStartsWithOtherHumanMention(m *discordgo.MessageCreate, content, selfID string) bool {
+	userID := leadingMentionedUserID(content)
+	if userID == "" || userID == selfID || m == nil || m.Message == nil {
+		return false
+	}
+	for _, user := range m.Mentions {
+		if user != nil && user.ID == userID {
+			return !user.Bot
+		}
+	}
+	return false
+}
+
+func messageRepliesToOtherHuman(m *discordgo.MessageCreate, selfID string) bool {
+	if m == nil || m.Message == nil || m.ReferencedMessage == nil || m.ReferencedMessage.Author == nil {
+		return false
+	}
+	author := m.ReferencedMessage.Author
+	return author.ID != "" && author.ID != selfID && !author.Bot
+}
+
+func repliedMessageID(m *discordgo.MessageCreate) string {
+	if m == nil || m.Message == nil {
+		return ""
+	}
+	if m.MessageReference != nil && m.MessageReference.MessageID != "" {
+		return m.MessageReference.MessageID
+	}
+	if m.ReferencedMessage != nil {
+		return m.ReferencedMessage.ID
+	}
+	return ""
+}
+
 func stripSelfMentions(content, selfID string) string {
 	content = strings.ReplaceAll(content, "<@"+selfID+">", "")
 	content = strings.ReplaceAll(content, "<@!"+selfID+">", "")
@@ -613,6 +668,15 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
+	if isHuman && !isMentioned && messageStartsWithOtherHumanMention(m, content, selfID) {
+		log.Printf("[handler] ignored human msg reason=leading_human_mention channel=%s thread=%t msg=%s", m.ChannelID, parentChannelID != "", m.ID)
+		return
+	}
+	if isHuman && !isMentioned && messageRepliesToOtherHuman(m, selfID) {
+		log.Printf("[handler] ignored human msg reason=reply_to_human channel=%s thread=%t msg=%s", m.ChannelID, parentChannelID != "", m.ID)
+		return
+	}
+
 	if !m.Author.Bot && !isMentioned && b.messageMentionsOtherPeer(m, content, selfID) {
 		log.Printf("[handler] ignored human msg reason=other_peer_mentioned channel=%s thread=%t msg=%s", m.ChannelID, parentChannelID != "", m.ID)
 		return
@@ -622,7 +686,16 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
-	if !m.Author.Bot && !isCommand && !isMentioned {
+	conversationAllowed := false
+	now := time.Now()
+	if isHuman && !isCommand && !isMentioned && b.manager != nil {
+		conversationAllowed, _ = b.manager.AdmitConversationFollowup(m.ChannelID, m.Author.ID, repliedMessageID(m), now)
+	}
+	if isHuman && isMentioned && b.manager != nil {
+		b.manager.ActivateConversation(m.ChannelID, m.Author.ID, parentChannelID != "", now)
+	}
+
+	if !m.Author.Bot && !isCommand && !isMentioned && !conversationAllowed {
 		if mentionRequired, mentionReason := b.requiresHumanMention(ds, m.ChannelID, parentChannelID, selfID); mentionRequired {
 			log.Printf("[handler] ignored human msg reason=%s channel=%s thread=%t msg=%s", mentionReason, m.ChannelID, parentChannelID != "", m.ID)
 			return
@@ -630,7 +703,7 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 
 	// In pause mode, only respond to commands or mentions.
-	if !m.Author.Bot && b.manager.IsPaused(m.ChannelID) && !isCommand && !isMentioned {
+	if !m.Author.Bot && b.manager.IsPaused(m.ChannelID) && !isCommand && !isMentioned && !conversationAllowed {
 		return
 	}
 
@@ -997,6 +1070,7 @@ func (b *Bot) handleThreadUpdate(ds *discordgo.Session, t *discordgo.ThreadUpdat
 	b.recordChannelMetadata(ds, t.ID, t.GuildID)
 	b.broadcastWebShareThreadLifecycle(context.Background(), t.Channel, "updated")
 	if t.ThreadMetadata != nil && t.ThreadMetadata.Archived && b.manager != nil {
+		b.manager.ClearConversationLease(t.ID)
 		if b.manager.HasThreadAgent(t.ID) {
 			stopped, deferred := b.manager.MarkThreadArchived(t.ID)
 			if deferred {
@@ -1014,6 +1088,9 @@ func (b *Bot) handleThreadUpdate(ds *discordgo.Session, t *discordgo.ThreadUpdat
 func (b *Bot) handleThreadDelete(ds *discordgo.Session, t *discordgo.ThreadDelete) {
 	if t == nil || t.Channel == nil || !b.isMyGuild(t.GuildID) {
 		return
+	}
+	if b.manager != nil {
+		b.manager.ClearConversationLease(t.ID)
 	}
 	b.broadcastWebShareThreadLifecycle(context.Background(), t.Channel, "deleted")
 }

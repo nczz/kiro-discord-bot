@@ -595,6 +595,35 @@ func TestSendLongReplyReportsDeliveryError(t *testing.T) {
 	}
 }
 
+func TestTrackedAgentRepliesReportDeliveredMessageIDs(t *testing.T) {
+	var got []string
+	record := func(targetID, messageID string) {
+		got = append(got, targetID+":"+messageID)
+	}
+	ds := testDiscordSession(&recordingRoundTripper{})
+	if _, err := sendLongThreadWithMentionsTracked(ds, "thread-1", "hello", nil, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendLongReplyWithMentionsTracked(ds, "channel-1", "source-1", "hello", nil, record); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"thread-1:reply-1", "channel-1:reply-1"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("tracked replies = %v, want %v", got, want)
+	}
+}
+
+func TestTrackedAgentReplyDoesNotRecordFailedDelivery(t *testing.T) {
+	called := false
+	record := func(string, string) { called = true }
+	if err := sendLongReplyWithMentionsTracked(testDiscordSession(failingRoundTripper{}), "channel-1", "source-1", "hello", nil, record); err == nil {
+		t.Fatal("expected delivery failure")
+	}
+	if called {
+		t.Fatal("failed delivery recorded a reply anchor")
+	}
+}
+
 func TestSendLongThreadWithMentionsAllowsOnlyVerifiedPlaceholders(t *testing.T) {
 	rt := &recordingRoundTripper{}
 	_, err := SendLongThreadWithMentions(testDiscordSession(rt), "thread-1", "hello [[discord:user:123]] raw <@456>", []discordmention.Ref{

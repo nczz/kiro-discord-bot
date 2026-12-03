@@ -155,6 +155,7 @@ type Worker struct {
 	onThreadCreated func(threadID string, mentionOnly bool)
 	onBeforeFinal   func(targetChannelID string) int
 	onMentionRefs   func([]discordmention.Ref)
+	onResponseSent  func(targetID, messageID string)
 
 	memoryPrefix func() string // returns memory+flash prefix to inject into prompts
 	skillPrefix  func(targetID string) string
@@ -253,6 +254,9 @@ func (w *Worker) OnBeforeFinalResponseFunc(fn func(targetChannelID string) int) 
 
 // OnMentionRefsUpdatedFunc sets a callback invoked when verified mention refs change.
 func (w *Worker) OnMentionRefsUpdatedFunc(fn func([]discordmention.Ref)) { w.onMentionRefs = fn }
+
+// OnResponseSentFunc records Discord messages produced by agent final responses.
+func (w *Worker) OnResponseSentFunc(fn func(targetID, messageID string)) { w.onResponseSent = fn }
 
 // SetBotToolsTargetStatePath sets the dynamic target state used by bot-tools safe egress.
 func (w *Worker) SetBotToolsTargetStatePath(path string) { w.botToolsTargetStatePath = path }
@@ -1317,7 +1321,7 @@ func (w *Worker) execute(job *Job) {
 			stopReason := w.agent.StopReason()
 			response = AppendStopReasonNotice(response, stopReason)
 			responseWithMetrics := AppendMetricsFooter(prefixA2ADelegatedFrom(response, job.A2AOriginLabel), MetricsWithElapsed(w.agent.TurnMetrics(), startTime))
-			if sentCount, sendErr := SendLongThreadWithMentions(ds, threadID, responseWithMetrics, job.MentionRefs); sendErr != nil || sentCount == 0 {
+			if sentCount, sendErr := sendLongThreadWithMentionsTracked(ds, threadID, responseWithMetrics, job.MentionRefs, w.onResponseSent); sendErr != nil || sentCount == 0 {
 				if sendErr == nil {
 					sendErr = fmt.Errorf("no Discord messages delivered")
 				}
@@ -1598,6 +1602,10 @@ func (job *Job) suppressInlineDiscordFinal() bool {
 }
 
 func (job *Job) sendInlineFinalReply(ds *discordgo.Session, content string) error {
+	return job.sendInlineFinalReplyTracked(ds, content, nil)
+}
+
+func (job *Job) sendInlineFinalReplyTracked(ds *discordgo.Session, content string, onSent func(targetID, messageID string)) error {
 	if job == nil || job.suppressInlineDiscordFinal() {
 		return nil
 	}
@@ -1609,7 +1617,7 @@ func (job *Job) sendInlineFinalReply(ds *discordgo.Session, content string) erro
 	if job.DisableBotEgress {
 		return nil
 	}
-	return SendLongReplyWithMentions(ds, job.ChannelID, job.MessageID, content, job.MentionRefs)
+	return sendLongReplyWithMentionsTracked(ds, job.ChannelID, job.MessageID, content, job.MentionRefs, onSent)
 }
 
 func mentionRequesterInFinalResponse(content string, job *Job) string {
@@ -2056,7 +2064,7 @@ func (w *Worker) executeInline(job *Job) {
 				Content: response,
 				Metrics: a2aMetrics(w.agent.TurnMetrics(), startTime),
 			})
-			if sendErr := job.sendInlineFinalReply(ds, responseWithMetrics); sendErr != nil {
+			if sendErr := job.sendInlineFinalReplyTracked(ds, responseWithMetrics, w.onResponseSent); sendErr != nil {
 				reaction := deliveryFailureReaction(sendErr)
 				log.Printf("[worker %s] inline final reply failed | user=%s msg=%s reaction=%s err=%v",
 					w.channelID, job.Username, job.MessageID, reaction, sendErr)
@@ -2827,13 +2835,18 @@ func SendLongThread(ds *discordgo.Session, threadID, content string) (int, error
 
 // SendLongThreadWithMentions sends a long message and renders only verified mention refs.
 func SendLongThreadWithMentions(ds *discordgo.Session, threadID, content string, refs []discordmention.Ref) (int, error) {
+	return sendLongThreadWithMentionsTracked(ds, threadID, content, refs, nil)
+}
+
+func sendLongThreadWithMentionsTracked(ds *discordgo.Session, threadID, content string, refs []discordmention.Ref, onSent func(targetID, messageID string)) (int, error) {
 	const limit = 1980
 	content, _ = renderDiscordMentions(content, refs)
 	parts := splitMessage(content, limit)
 	sentCount := 0
 	var firstErr error
 	for _, p := range parts {
-		if _, err := sendRenderedDiscordTextWithMentions(ds, threadID, p, nil, refs); err != nil {
+		msg, err := sendRenderedDiscordTextWithMentions(ds, threadID, p, nil, refs)
+		if err != nil {
 			log.Printf("[send] thread %s failed: %v (len=%d)", threadID, err, len(p))
 			if firstErr == nil {
 				firstErr = err
@@ -2841,6 +2854,9 @@ func SendLongThreadWithMentions(ds *discordgo.Session, threadID, content string,
 			continue
 		}
 		sentCount++
+		if onSent != nil && msg != nil && msg.ID != "" {
+			onSent(threadID, msg.ID)
+		}
 	}
 	return sentCount, firstErr
 }
@@ -2851,6 +2867,10 @@ func SendLongReply(ds *discordgo.Session, channelID, messageID, content string) 
 
 // SendLongReplyWithMentions sends a reply and renders only verified mention refs.
 func SendLongReplyWithMentions(ds *discordgo.Session, channelID, messageID, content string, refs []discordmention.Ref) error {
+	return sendLongReplyWithMentionsTracked(ds, channelID, messageID, content, refs, nil)
+}
+
+func sendLongReplyWithMentionsTracked(ds *discordgo.Session, channelID, messageID, content string, refs []discordmention.Ref, onSent func(targetID, messageID string)) error {
 	const limit = 1980
 	content, _ = renderDiscordMentions(content, refs)
 	parts := splitMessage(content, limit)
@@ -2866,11 +2886,16 @@ func SendLongReplyWithMentions(ds *discordgo.Session, channelID, messageID, cont
 		if messageID != "" {
 			ref = &discordgo.MessageReference{MessageID: messageID, ChannelID: channelID}
 		}
-		if _, err := sendRenderedDiscordTextWithMentions(ds, channelID, p, ref, refs); err != nil {
+		msg, err := sendRenderedDiscordTextWithMentions(ds, channelID, p, ref, refs)
+		if err != nil {
 			log.Printf("[send] reply channel %s failed: %v (len=%d)", channelID, err, len(p))
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if onSent != nil && msg != nil && msg.ID != "" {
+			onSent(channelID, msg.ID)
 		}
 	}
 	return firstErr

@@ -935,6 +935,208 @@ func TestSelfMentionHelpers(t *testing.T) {
 	}
 }
 
+func TestLeadingHumanMentionDetectionUsesStructuredDiscordMention(t *testing.T) {
+	human := &discordgo.User{ID: "222222222222222222", Bot: false}
+	botUser := &discordgo.User{ID: "333333333333333333", Bot: true}
+	tests := []struct {
+		name     string
+		content  string
+		mentions []*discordgo.User
+		want     bool
+	}{
+		{name: "human", content: "<@222222222222222222> please review", mentions: []*discordgo.User{human}, want: true},
+		{name: "nickname human", content: "  <@!222222222222222222> please review", mentions: []*discordgo.User{human}, want: true},
+		{name: "bot", content: "<@333333333333333333> please review", mentions: []*discordgo.User{botUser}, want: false},
+		{name: "self", content: "<@111111111111111111> please review", mentions: []*discordgo.User{{ID: "111111111111111111"}}, want: false},
+		{name: "plain text", content: "@Alex please review", mentions: []*discordgo.User{human}, want: false},
+		{name: "missing structured mention", content: "<@222222222222222222> please review", want: false},
+		{name: "role mention", content: "<@&222222222222222222> please review", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &discordgo.MessageCreate{Message: &discordgo.Message{Content: tt.content, Mentions: tt.mentions}}
+			if got := messageStartsWithOtherHumanMention(msg, tt.content, "111111111111111111"); got != tt.want {
+				t.Fatalf("messageStartsWithOtherHumanMention() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFullListenIgnoresMessageAddressedToAnotherHuman(t *testing.T) {
+	ds := testPeerPermissionSession(t, nil)
+	transport := &countingDiscordTransport{}
+	ds.Client = &http.Client{Transport: transport}
+	manager := channel.NewManager(channel.ManagerConfig{})
+	b := &Bot{manager: manager, discord: ds, seen: newSeenMessages(), setupPromptCooldown: newSetupPromptCooldown(nil)}
+	defer b.seen.Stop()
+
+	b.handleMessage(ds, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID:        "leading-human",
+		ChannelID: "channel-1",
+		GuildID:   "guild-1",
+		Content:   "<@222222222222222222> please review",
+		Author:    &discordgo.User{ID: "viewer", Username: "Viewer"},
+		Mentions:  []*discordgo.User{{ID: "222222222222222222", Username: "Partner"}},
+	}})
+	if got := transport.Count(); got != 0 {
+		t.Fatalf("addressed-to-human message caused %d Discord requests", got)
+	}
+}
+
+func TestExplicitSelfMentionOverridesLeadingHumanGuard(t *testing.T) {
+	ds := testPeerPermissionSession(t, nil)
+	transport := &countingDiscordTransport{}
+	ds.Client = &http.Client{Transport: transport}
+	manager := channel.NewManager(channel.ManagerConfig{})
+	b := &Bot{manager: manager, discord: ds, seen: newSeenMessages(), setupPromptCooldown: newSetupPromptCooldown(nil)}
+	defer b.seen.Stop()
+
+	b.handleMessage(ds, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID:        "leading-human-with-self",
+		ChannelID: "channel-1",
+		GuildID:   "guild-1",
+		Content:   "<@222222222222222222> coordinate with <@bot-1>",
+		Author:    &discordgo.User{ID: "viewer", Username: "Viewer"},
+		Mentions: []*discordgo.User{
+			{ID: "222222222222222222", Username: "Partner"},
+			{ID: "bot-1", Username: "Self", Bot: true},
+		},
+	}})
+	if got := transport.Count(); got == 0 {
+		t.Fatal("explicit self mention did not reach normal routing")
+	}
+}
+
+func TestMentionOnlyAllowsParticipantAndTrackedReplyLeases(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*channel.Manager)
+		msg   *discordgo.Message
+		want  bool
+	}{
+		{
+			name:  "participant",
+			setup: func(m *channel.Manager) { m.ActivateConversation("channel-1", "viewer", false, time.Now()) },
+			msg:   &discordgo.Message{ID: "participant", ChannelID: "channel-1", GuildID: "guild-1", Content: "follow up", Author: &discordgo.User{ID: "viewer", Username: "Viewer"}},
+			want:  true,
+		},
+		{
+			name:  "tracked reply joins",
+			setup: func(m *channel.Manager) { m.RecordConversationResponse("channel-1", "agent-response", time.Now()) },
+			msg: &discordgo.Message{
+				ID: "reply", ChannelID: "channel-1", GuildID: "guild-1", Content: "I have another point",
+				Author:           &discordgo.User{ID: "viewer-b", Username: "Viewer B"},
+				MessageReference: &discordgo.MessageReference{MessageID: "agent-response", ChannelID: "channel-1"},
+			},
+			want: true,
+		},
+		{
+			name: "untracked reply stays ignored",
+			msg: &discordgo.Message{
+				ID: "untracked", ChannelID: "channel-1", GuildID: "guild-1", Content: "I have another point",
+				Author:           &discordgo.User{ID: "viewer-b", Username: "Viewer B"},
+				MessageReference: &discordgo.MessageReference{MessageID: "other-message", ChannelID: "channel-1"},
+			},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := testPeerPermissionSession(t, nil)
+			transport := &countingDiscordTransport{}
+			ds.Client = &http.Client{Transport: transport}
+			manager := channel.NewManager(channel.ManagerConfig{})
+			manager.Pause("channel-1")
+			if tt.setup != nil {
+				tt.setup(manager)
+			}
+			b := &Bot{manager: manager, discord: ds, seen: newSeenMessages(), setupPromptCooldown: newSetupPromptCooldown(nil)}
+			defer b.seen.Stop()
+			b.handleMessage(ds, &discordgo.MessageCreate{Message: tt.msg})
+			if got := transport.Count() > 0; got != tt.want {
+				t.Fatalf("message routed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestActiveLeaseDoesNotOverrideHumanAddressing(t *testing.T) {
+	ds := testPeerPermissionSession(t, nil)
+	transport := &countingDiscordTransport{}
+	ds.Client = &http.Client{Transport: transport}
+	manager := channel.NewManager(channel.ManagerConfig{})
+	manager.ActivateConversation("channel-1", "viewer", false, time.Now())
+	b := &Bot{manager: manager, discord: ds, seen: newSeenMessages(), setupPromptCooldown: newSetupPromptCooldown(nil)}
+	defer b.seen.Stop()
+
+	b.handleMessage(ds, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID:        "leased-leading-human",
+		ChannelID: "channel-1",
+		GuildID:   "guild-1",
+		Content:   "<@222222222222222222> this is for you",
+		Author:    &discordgo.User{ID: "viewer", Username: "Viewer"},
+		Mentions:  []*discordgo.User{{ID: "222222222222222222", Username: "Partner"}},
+	}})
+	if got := transport.Count(); got != 0 {
+		t.Fatalf("active lease overrode human addressing with %d requests", got)
+	}
+}
+
+func TestReplyToHumanIntentGuardRequiresExplicitSelfMention(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		mentions []*discordgo.User
+		want     bool
+	}{
+		{
+			name:    "active lease remains ignored",
+			content: "following up with you",
+			want:    false,
+		},
+		{
+			name:    "self mention overrides reply guard",
+			content: "<@bot-1> please join this reply",
+			mentions: []*discordgo.User{
+				{ID: "bot-1", Username: "Self", Bot: true},
+			},
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := testPeerPermissionSession(t, nil)
+			transport := &countingDiscordTransport{}
+			ds.Client = &http.Client{Transport: transport}
+			manager := channel.NewManager(channel.ManagerConfig{})
+			manager.ActivateConversation("channel-1", "viewer", false, time.Now())
+			b := &Bot{manager: manager, discord: ds, seen: newSeenMessages(), setupPromptCooldown: newSetupPromptCooldown(nil)}
+			defer b.seen.Stop()
+
+			b.handleMessage(ds, &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID:        "reply-to-human",
+				ChannelID: "channel-1",
+				GuildID:   "guild-1",
+				Content:   tt.content,
+				Author:    &discordgo.User{ID: "viewer", Username: "Viewer"},
+				Mentions:  tt.mentions,
+				MessageReference: &discordgo.MessageReference{
+					MessageID: "human-message",
+					ChannelID: "channel-1",
+				},
+				ReferencedMessage: &discordgo.Message{
+					ID:      "human-message",
+					Author:  &discordgo.User{ID: "participant-b", Username: "Participant B"},
+					Content: "human conversation",
+				},
+			}})
+			if got := transport.Count() > 0; got != tt.want {
+				t.Fatalf("message routed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMentionsOtherPeer(t *testing.T) {
 	b := &Bot{peers: parseBotPeers("AlphaBot:bot-1:role-1,BetaBot:bot-2:role-2")}
 
@@ -1530,6 +1732,24 @@ func TestDoctorBotPeersExplainsNoRespondingPeer(t *testing.T) {
 	}
 	if !strings.Contains(got, "channel/thread mode: open") {
 		t.Fatalf("doctor output missing open mode:\n%s", got)
+	}
+}
+
+func TestDoctorConversationLeaseShowsContentFreeState(t *testing.T) {
+	L.Load("en")
+	manager := channel.NewManager(channel.ManagerConfig{})
+	manager.ActivateConversation("thread-1", "private-user-id", true, time.Now())
+	manager.RecordConversationResponse("thread-1", "private-message-id", time.Now())
+	b := &Bot{manager: manager}
+
+	got := b.doctorConversationLease("thread-1")
+	for _, want := range []string{"Conversation lease", "room active", "participants `1`", "reply anchors `1`"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("doctor lease summary missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "private-user-id") || strings.Contains(got, "private-message-id") {
+		t.Fatalf("doctor lease summary leaked identifiers:\n%s", got)
 	}
 }
 

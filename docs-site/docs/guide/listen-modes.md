@@ -6,9 +6,9 @@ Listen mode determines when a Discord message becomes agent work. It is the main
 
 | Mode | Trigger | Thread behavior | Typical use |
 | --- | --- | --- | --- |
-| Full-listen | Any normal human message | New tasks open threads by default | A channel with one assistant bot |
-| Mention-only | Real Discord mention of the bot | Parent-channel replies without new threads unless re-enabled | Shared channels or quiet periods |
-| Automatic multi-bot mention-only | Real Discord mention of a specific bot | Depends on the target's current thread setting | Channels where multiple peer bots can respond |
+| Full-listen | Any normal human message except one clearly addressed to another human or explicitly mentioning another bot | New tasks open threads by default | A channel with one assistant bot |
+| Mention-only | Real Discord mention starts a conversation; an active lease permits follow-ups | Parent-channel replies without new threads unless re-enabled | Shared channels or quiet periods |
+| Automatic multi-bot mention-only | Real mention starts a conversation; an active lease permits follow-ups | Depends on the target's current thread setting | Channels where multiple peer bots can respond |
 
 `/pause` switches a parent channel to mention-only and disables new task threads. `/back` restores full-listen behavior and turns new task threads back on.
 
@@ -28,7 +28,21 @@ Thread agents are independent from the parent channel agent. Work in one thread 
 
 Use real Discord mentions from the Discord UI. Plain text such as `@BuildBot` may not trigger the bot. When multiple peer bot mentions appear at the start of a human message, they are treated as routing metadata and removed from the task text delivered to each mentioned bot.
 
+A message that starts with a structured mention of another human, or replies to another human, is ignored before reactions, attachment handling, queueing, or agent execution unless the same message explicitly mentions this bot. This intent guard also applies during an active lease. Plain-text `@name` and unresolved raw mention text do not trigger the guard.
+
 The bot also provides structured mention references to the agent so final answers can mention known users or peer bots without guessing raw Discord IDs. Peer bot references are target-scoped: a bot is available for an explicitly human-requested visible notification only when it can effectively view and respond in the current channel or thread. Permission revocation removes stale peer references before delivery. A peer mention does not delegate work or trigger that bot.
+
+## Conversation Leases
+
+Conversation leases are enabled by default and keep follow-ups natural without sending every shared-channel message to the agent:
+
+- Mentioning the bot starts a 10-minute sliding participant lease for that human in the current channel or thread.
+- Replying to a tracked agent final response joins the replying human to the participant lease, including replies with Discord's author ping disabled.
+- A bot-created task thread has a 10-minute sliding room lease. During that active window, another human may join with an ordinary message and becomes a participant.
+- Accepted participant or room follow-ups refresh the relevant lease. Agent final responses are tracked as reply anchors only after Discord confirms delivery.
+- `/pause` clears the lease for that target. Runtime restart, agent cleanup, thread archive/delete, or 10 minutes of inactivity also closes the applicable lease.
+
+A lease changes only whether a message may enter the agent queue. It never transfers the original caller's permissions: every participant keeps their own Discord actor identity for commands, confirmations, MCP policy, usage, and audit.
 
 ## Discord Channel Webhooks
 
@@ -42,4 +56,4 @@ Bot-authored Discord messages are never accepted as agent jobs, even when a know
 
 ## Debugging Listen Mode
 
-Run `/doctor` in the target channel or thread. It reports whether the context is open, mention-only, opened by `/back`, or in automatic multi-bot mention-only mode. It also checks whether the bot can view and respond in the target.
+Run `/doctor` in the target channel or thread. It reports whether the context is open, mention-only, opened by `/back`, or in automatic multi-bot mention-only mode. It also checks whether the bot can view/respond and shows content-free participant, room, and reply-anchor lease counters.

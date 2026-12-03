@@ -103,6 +103,7 @@ Before writing new code, look for the established module that already owns the c
 | CWD and project steering paths | `channel.Manager.ValidateCWD`, manager steering helpers, `internal/paths` | Handler-side path joins or trusting user-provided cwd |
 | Kiro CLI settings isolation | `internal/kirosettings`, manager `agentOptsForTarget` | Writing `.kiro/settings` or `mcp.json` ad hoc |
 | Cron ownership and permission | `heartbeat/cron.go`, `internal/cronpolicy`, `bot/cron_adapter.go` | Treating Discord thread IDs as owning channel IDs |
+| Human message admission and conversation continuation | `bot/handler.go` structured Discord intent guards plus `channel.Manager` conversation leases | ACP/LLM answer-or-ignore classification, raw `@name` parsing, per-feature lease maps, or inheriting another participant's authority |
 | Channel/thread metadata | `internal/channelmeta`, bot metadata recorder | Reading message history just to infer names |
 | Text truncation / duration formatting | `internal/textutil` | Local truncation/duration helpers |
 | Audit and semantic events | `audit/`, manager/bot record helpers | Silent side effects without audit records |

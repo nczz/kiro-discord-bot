@@ -15,6 +15,7 @@ import (
 	"github.com/nczz/kiro-discord-bot/audit"
 	"github.com/nczz/kiro-discord-bot/channel"
 	"github.com/nczz/kiro-discord-bot/internal/secrets"
+	"github.com/nczz/kiro-discord-bot/internal/textutil"
 	L "github.com/nczz/kiro-discord-bot/locale"
 )
 
@@ -743,6 +744,7 @@ func (b *Bot) doctor(ctx context.Context, channelID, targetID string) string {
 
 	sb.WriteString(b.doctorDiscordPermissions(channelID, targetID))
 	sb.WriteString(b.doctorBotPeers(targetID))
+	sb.WriteString(b.doctorConversationLease(targetID))
 	sb.WriteString(b.manager.A2APeerTrustSummary(ctx))
 
 	sb.WriteString("\n")
@@ -848,6 +850,27 @@ func (b *Bot) doctorBotPeers(targetID string) string {
 		sb.WriteString(L.Get("doctor.bot_peers.mode_open") + "\n")
 	}
 	return sb.String()
+}
+
+func (b *Bot) doctorConversationLease(targetID string) string {
+	if b.manager == nil || strings.TrimSpace(targetID) == "" {
+		return ""
+	}
+	status := b.manager.ConversationLeaseStatus(targetID, time.Now())
+	if !status.RoomActive && status.Participants == 0 && status.ReplyAnchors == 0 {
+		return L.Get("doctor.conversation_lease.inactive") + "\n"
+	}
+	roomState := L.Get("doctor.conversation_lease.room.inactive")
+	if status.RoomActive {
+		roomState = L.Get("doctor.conversation_lease.room.active")
+	}
+	return L.Getf(
+		"doctor.conversation_lease.active",
+		roomState,
+		status.Participants,
+		status.ReplyAnchors,
+		textutil.FormatUptime(status.Remaining),
+	) + "\n"
 }
 
 func doctorEnvLine(label, key, unset string) string {

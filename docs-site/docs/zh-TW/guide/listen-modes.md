@@ -6,9 +6,9 @@ Listen mode 決定 Discord 訊息什麼時候會變成 agent 工作。它是避�
 
 | Mode | 觸發 | Thread 行為 | 常見用途 |
 | --- | --- | --- | --- |
-| Full-listen | 任何一般 human message | 預設新任務開 thread | 只有一個 assistant bot 的頻道 |
-| Mention-only | 真正 Discord mention 該 bot | 不開新 thread，除非重新啟用 | 共用頻道或安靜模式 |
-| Automatic multi-bot mention-only | 真正 mention 特定 bot | 依 target 當下 thread setting | 多個 peer bot 都能回應的頻道 |
+| Full-listen | 任何一般 human message，但明確寫給其他 human 或明確 mention 其他 bot 的訊息除外 | 預設新任務開 thread | 只有一個 assistant bot 的頻道 |
+| Mention-only | 真正 Discord mention 會開始對話；active lease 可延續 follow-up | 不開新 thread，除非重新啟用 | 共用頻道或安靜模式 |
+| Automatic multi-bot mention-only | 真正 mention 會開始對話；active lease 可延續 follow-up | 依 target 當下 thread setting | 多個 peer bot 都能回應的頻道 |
 
 `/pause` 會把 parent channel 切到 mention-only 並停用新任務 thread。`/back` 會恢復 full-listen 並重新開啟新任務 thread。
 
@@ -28,7 +28,21 @@ Thread agent 和 parent channel agent 彼此獨立。一個 thread 的工作不�
 
 請使用 Discord UI 產生的真正 mention。像 `@BuildBot` 這種純文字不一定會觸發 bot。當 human message 開頭有多個 peer bot mention，這些 leading mentions 會被視為 routing metadata，並從送給各 bot 的 task text 移除。
 
+訊息若以另一位 human 的 structured mention 開頭，或正在 reply 另一位 human，會在 reaction、附件處理、queue 與 agent 執行前被忽略；同一則訊息若也明確 mention 本 bot 則仍會處理。這個 intent guard 在 lease 啟用期間仍然有效。純文字 `@name` 與無法解析的 raw mention 不會觸發此規則。
+
 bot 也會提供結構化 mention references 給 agent，讓 final answer 可以 mention 已驗證的使用者或 peer bot，不需要猜 raw Discord ID。Peer bot reference 會依 target 限定：只有能有效查看並回應目前 channel 或 thread 的 bot，才可在使用者明確要求時收到可見通知；權限撤銷後，delivery 前會移除 stale peer references。Peer mention 不會委派工作，也不會觸發該 bot。
+
+## Conversation Leases
+
+Conversation lease 預設啟用，讓 follow-up 保持自然，同時不把 shared channel 的每則訊息都送進 agent：
+
+- mention bot 會替該 human 在目前 channel 或 thread 開啟 10 分鐘 sliding participant lease。
+- reply 已追蹤的 agent final response 會讓回覆者加入 participant lease；即使 Discord reply 關閉 author ping 也適用。
+- bot 建立的 task thread 具有 10 分鐘 sliding room lease。期間其他 human 可直接留言加入，並成為 participant。
+- 被接受的 participant/room follow-up 會延長相關 lease。只有 Discord 確認送達的 agent final response 才會成為 reply anchor。
+- `/pause` 會清除該 target 的 lease。Runtime restart、agent cleanup、thread archive/delete 或連續 10 分鐘無互動，也會關閉相關 lease。
+
+Lease 只影響訊息能否進入 agent queue，不會轉移原呼叫者權限。每位 participant 的 command、confirmation、MCP policy、usage 與 audit 都繼續使用自己的 Discord actor identity。
 
 ## Discord Channel Webhooks
 
@@ -42,4 +56,4 @@ Bot-authored Discord 訊息一律不會成為 agent job，即使來源是已知 
 
 ## Debug Listen Mode
 
-在目標 channel 或 thread 執行 `/doctor`。它會顯示目前是 open、mention-only、由 `/back` 開放，或 automatic multi-bot mention-only，也會檢查 bot 是否能 view/respond。
+在目標 channel 或 thread 執行 `/doctor`。它會顯示目前是 open、mention-only、由 `/back` 開放，或 automatic multi-bot mention-only，也會檢查 bot 是否能 view/respond，並顯示不含內容的 participant、room 與 reply-anchor lease 計數。

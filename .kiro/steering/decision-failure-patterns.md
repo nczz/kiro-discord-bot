@@ -723,6 +723,35 @@ Regression expectation:
 
 - Guild discovery remains a catalog only. Cover direct human mention, bot-only mention, mixed mentions, channel mode, thread mode, role-only peers, effective target permission denial, permission revocation after a cached check, and stale session/dynamic mention ref removal. A peer without current target view and response permissions must not appear in agent prompt context or render as an allowed mention. Do not make bot-to-bot coordination a hidden side effect.
 
+#### Human Conversation Leases Extend A Turn, Not Authority
+
+Decision:
+
+- Full-listen ignores a human message that starts with another human's structured mention or replies to another human unless the message also explicitly mentions this bot.
+- Mention-only still requires explicit activation to start a conversation. After activation, a runtime-only 10-minute sliding participant lease permits that actor's unmentioned follow-ups; replying to a Discord-confirmed agent final response may add another actor.
+- An active bot task thread uses a 10-minute sliding room lease so another human may join without a mention. `/pause`, runtime/agent cleanup, thread archive/delete, or inactivity closes the applicable lease.
+
+Context:
+
+- Shared-channel users commonly address each other with leading mentions or Discord replies. Treating those messages as agent work makes the bot interrupt human conversation and consumes tokens.
+- Requiring every participant to mention the bot on every follow-up makes legitimate group collaboration unnatural.
+
+Rejected alternatives:
+
+- Sending every message to the ACP agent for an answer/no-answer classification was rejected because input context and inference cost are already incurred before the decision.
+- A channel-wide lease that admits every human in a shared parent channel was rejected because unrelated conversation would become agent work.
+- Raw `@name` parsing, unresolved `<@...>` text, and per-message member REST lookup were rejected in favor of Discord's structured mentions and tracked delivered message IDs.
+
+Current scope:
+
+- Lease admission changes queue eligibility only. Each admitted message retains its own Discord actor for command authorization, confirmations, MCP policy, usage, and audit; no participant inherits the activator's authority.
+- Leading-human and reply-to-human intent guards override participant and room leases. An explicit self mention overrides those guards.
+- Lease state and tracked response IDs are content-free, bounded by the lease TTL, and intentionally not persisted across runtime restart.
+
+Regression expectation:
+
+- Cover leading standard/nickname human mentions, explicit self-mention override, human reply suppression, participant renewal/expiry, tracked reply joining, untracked reply rejection, room joining, `/pause` clearing, archive/delete cleanup, Discord-delivery-only reply anchors, and content-free `/doctor` output.
+
 #### Discord Bot Mentions Are Notification-Only; A2A Owns Delegation
 
 Decision:

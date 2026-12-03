@@ -29,50 +29,51 @@ import (
 
 // Manager manages per-channel sessions and workers.
 type Manager struct {
-	mu              sync.Mutex
-	stopOnce        sync.Once
-	stopping        bool
-	shutdownGrace   time.Duration
-	workers         map[string]*Worker
-	agents          map[string]*acp.Agent
-	paused          map[string]bool
-	threadMode      map[string]bool       // parent channel ID -> agent opens new threads (default true)
-	threadListen    map[string]string     // thread ID -> "full" or "mention" snapshot
-	outputMode      map[string]OutputMode // channelID/threadID → output mode (default folded when absent)
-	webhookListen   map[string]bool       // parent channel ID -> allow tagged Discord webhook messages (default false)
-	store           *SessionStore
-	kiroCLI         string
-	ompPath         string
-	ompProfile      string
-	ompSessionDir   string
-	defaultEngine   acp.Dialect
-	enabledEngines  map[acp.Dialect]bool
-	defaultCWD      string
-	allowedCwdRoots []string
-	queueBufSize    int
-	askTimeoutSec   int
-	streamUpdateSec int
-	threadArchive   int
-	defaultModel    string
-	logger          *ChatLogger
-	usage           *UsageStore
-	audit           AuditSink
-	recovery        *jobRecoveryStore
-	botVersion      string
-	guildID         string
-	botID           string
-	dataDir         string
-	gmUserIDs       map[string]bool
-	usageLimits     UsageLimitConfig
-	a2aConfig       a2a.Config
-	a2aNode         *a2a.Node
-	a2aPeers        *a2a.SQLitePeerStore
-	a2aPolicies     *a2a.SQLitePolicyStore
-	a2aTasks        *a2a.SQLiteTaskStore
-	a2aObjects      *a2a.SQLiteObjectStore
-	a2aAdmissions   map[string]a2a.A2AAdmission
-	a2aInboundOpen  map[string]int
-	a2aTransport    *a2a.Transport
+	mu                 sync.Mutex
+	stopOnce           sync.Once
+	stopping           bool
+	shutdownGrace      time.Duration
+	workers            map[string]*Worker
+	agents             map[string]*acp.Agent
+	paused             map[string]bool
+	threadMode         map[string]bool       // parent channel ID -> agent opens new threads (default true)
+	threadListen       map[string]string     // thread ID -> "full" or "mention" snapshot
+	outputMode         map[string]OutputMode // channelID/threadID → output mode (default folded when absent)
+	webhookListen      map[string]bool       // parent channel ID -> allow tagged Discord webhook messages (default false)
+	conversationLeases map[string]*conversationLease
+	store              *SessionStore
+	kiroCLI            string
+	ompPath            string
+	ompProfile         string
+	ompSessionDir      string
+	defaultEngine      acp.Dialect
+	enabledEngines     map[acp.Dialect]bool
+	defaultCWD         string
+	allowedCwdRoots    []string
+	queueBufSize       int
+	askTimeoutSec      int
+	streamUpdateSec    int
+	threadArchive      int
+	defaultModel       string
+	logger             *ChatLogger
+	usage              *UsageStore
+	audit              AuditSink
+	recovery           *jobRecoveryStore
+	botVersion         string
+	guildID            string
+	botID              string
+	dataDir            string
+	gmUserIDs          map[string]bool
+	usageLimits        UsageLimitConfig
+	a2aConfig          a2a.Config
+	a2aNode            *a2a.Node
+	a2aPeers           *a2a.SQLitePeerStore
+	a2aPolicies        *a2a.SQLitePolicyStore
+	a2aTasks           *a2a.SQLiteTaskStore
+	a2aObjects         *a2a.SQLiteObjectStore
+	a2aAdmissions      map[string]a2a.A2AAdmission
+	a2aInboundOpen     map[string]int
+	a2aTransport       *a2a.Transport
 
 	// Memory
 	memory      *MemoryStore
@@ -238,6 +239,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		threadListen:        make(map[string]string),
 		outputMode:          make(map[string]OutputMode),
 		webhookListen:       make(map[string]bool),
+		conversationLeases:  make(map[string]*conversationLease),
 		shutdownGrace:       20 * time.Second,
 		threadAgents:        make(map[string]*threadAgentEntry),
 		discord:             cfg.DiscordSession,
@@ -1086,6 +1088,7 @@ func (m *Manager) stopChannel(channelID string) {
 		delete(m.agents, channelID)
 	}
 	delete(m.channelLastActivity, channelID)
+	delete(m.conversationLeases, channelID)
 }
 
 // StopAll stops accepting work, terminalizes accepted jobs, then stops agents
@@ -1130,6 +1133,7 @@ func (m *Manager) stopAll() {
 	m.agents = make(map[string]*acp.Agent)
 	m.threadAgents = make(map[string]*threadAgentEntry)
 	m.channelLastActivity = make(map[string]time.Time)
+	m.conversationLeases = make(map[string]*conversationLease)
 	transport := m.a2aTransport
 	m.mu.Unlock()
 
@@ -2984,6 +2988,7 @@ func (m *Manager) startAgentAndWorkerWithModelFallback(channelID string, allowSt
 			w.Stop()
 			delete(m.workers, channelID)
 		}
+		delete(m.conversationLeases, channelID)
 		m.mu.Unlock()
 		log.Printf("[manager] agent %s exited, will restart on next message", agentName)
 	})
@@ -3022,6 +3027,10 @@ func (m *Manager) startAgentAndWorkerWithModelFallback(channelID string, allowSt
 	w.setRecoveryStore(m.recovery)
 	w.OnThreadCreatedFunc(func(threadID string, mentionOnly bool) {
 		m.CaptureThreadListenMode(threadID, mentionOnly)
+		m.OpenConversationRoom(threadID, time.Now())
+	})
+	w.OnResponseSentFunc(func(targetID, messageID string) {
+		m.RecordConversationResponse(targetID, messageID, time.Now())
 	})
 	w.SetHistoryPrefix(historyCtx)
 	w.OnSkillPrefixFunc(func(targetID string) string {
@@ -3660,6 +3669,7 @@ func (m *Manager) Pause(channelID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.paused[channelID] = true
+	delete(m.conversationLeases, channelID)
 	if err := m.saveListenModesLocked(); err != nil {
 		log.Printf("[manager] save listen mode for %s: %v", channelID, err)
 	}
@@ -4292,6 +4302,7 @@ func (m *Manager) spawnThreadAgent(threadID, parentChannelID string, modelOverri
 	agent.OnExitFunc(func() {
 		m.mu.Lock()
 		delete(m.threadAgents, threadID)
+		delete(m.conversationLeases, threadID)
 		m.mu.Unlock()
 		log.Printf("[manager] thread agent %s exited unexpectedly", agentName)
 	})
@@ -4330,6 +4341,9 @@ func (m *Manager) spawnThreadAgent(threadID, parentChannelID string, modelOverri
 	w.SetUsageLimits(m.usageLimits)
 	w.SetAuditSink(m.audit)
 	w.setRecoveryStore(m.recovery)
+	w.OnResponseSentFunc(func(targetID, messageID string) {
+		m.RecordConversationResponse(targetID, messageID, time.Now())
+	})
 	w.SetBotToolsTargetStatePath(botToolsTargetStatePath(m.dataDir, threadID))
 	w.SetGMUserIDs(m.gmUserIDs)
 	w.SetHistoryPrefix(historyCtx)
@@ -4379,6 +4393,7 @@ func (m *Manager) stopThreadAgentLocked(threadID string) bool {
 			entry.agent.Stop()
 		}
 		delete(m.threadAgents, threadID)
+		delete(m.conversationLeases, threadID)
 		log.Printf("[manager] stopped thread agent thread-%s", threadID)
 		return true
 	}
