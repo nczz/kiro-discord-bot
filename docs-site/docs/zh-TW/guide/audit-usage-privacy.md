@@ -24,7 +24,7 @@ Discord gateway 的 `message_delete` event 能確認某則訊息消失，但不�
 
 ## 內容紀錄
 
-`AUDIT_LOG_RECORD_CONTENT=true` 會在 audit projection 與 raw payload 中記錄訊息內容。若部署環境不適合保留內容，請設為 `false`。
+`AUDIT_LOG_RECORD_CONTENT=true` 會把訊息文字與完整 Discord embeds（包含 title、description、author、footer、URL 與 fields）存入 audit projection。受 target scope 限制的 `bot_query_channel_history`，以及管理者授權的 `bot_query_audit include_content:true`，可以回傳這些已保留 embeds，但不會暴露 raw audit tables 或 `raw_json`。若部署環境不適合保留內容，請設為 `false`；之後的新 raw payload 會同時移除 message `content` 與 `embeds`，scoped queries 也不能搜尋或回傳它們。
 
 用 `AUDIT_LOG_RETENTION_DAYS` 控制舊資料清理。預設 `0` 表示全部保留。
 

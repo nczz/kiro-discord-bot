@@ -70,25 +70,30 @@ type BotEvent struct {
 }
 
 type TimelineEvent struct {
-	Kind                   string   `json:"kind"`
-	Type                   string   `json:"type"`
-	ChannelID              string   `json:"channel_id"`
-	TargetID               string   `json:"target_id"`
-	ThreadID               string   `json:"thread_id"`
-	MessageID              string   `json:"message_id"`
-	UserID                 string   `json:"user_id"`
-	Command                string   `json:"command"`
-	Status                 string   `json:"status"`
-	Content                string   `json:"content,omitempty"`
-	RecordedAt             string   `json:"recorded_at"`
-	OriginalAuthorID       string   `json:"original_author_id,omitempty"`
-	OriginalAuthorUsername string   `json:"original_author_username,omitempty"`
-	ContentSnippet         string   `json:"content_snippet,omitempty"`
-	DeletionActorID        string   `json:"deletion_actor_id,omitempty"`
-	DeletionActorSource    string   `json:"deletion_actor_source,omitempty"`
-	DeletionNote           string   `json:"deletion_note,omitempty"`
-	DeletedMessageCount    int      `json:"deleted_message_count,omitempty"`
-	DeletedMessageIDs      []string `json:"deleted_message_ids,omitempty"`
+	Kind                   string                    `json:"kind"`
+	Type                   string                    `json:"type"`
+	ChannelID              string                    `json:"channel_id"`
+	TargetID               string                    `json:"target_id"`
+	ThreadID               string                    `json:"thread_id"`
+	MessageID              string                    `json:"message_id"`
+	UserID                 string                    `json:"user_id"`
+	AuthorID               string                    `json:"author_id,omitempty"`
+	AuthorUsername         string                    `json:"author_username,omitempty"`
+	WebhookID              string                    `json:"webhook_id,omitempty"`
+	Command                string                    `json:"command"`
+	Status                 string                    `json:"status"`
+	Content                string                    `json:"content,omitempty"`
+	Embeds                 []*discordgo.MessageEmbed `json:"embeds,omitempty"`
+	RecordedAt             string                    `json:"recorded_at"`
+	OriginalAuthorID       string                    `json:"original_author_id,omitempty"`
+	OriginalAuthorUsername string                    `json:"original_author_username,omitempty"`
+	ContentSnippet         string                    `json:"content_snippet,omitempty"`
+	DeletionActorID        string                    `json:"deletion_actor_id,omitempty"`
+	DeletionActorSource    string                    `json:"deletion_actor_source,omitempty"`
+	DeletionNote           string                    `json:"deletion_note,omitempty"`
+	DeletedMessageCount    int                       `json:"deleted_message_count,omitempty"`
+	DeletedMessageIDs      []string                  `json:"deleted_message_ids,omitempty"`
+	embedsJSON             string
 	rawJSON                string
 }
 
@@ -147,6 +152,7 @@ func (s *Store) init() error {
 			author_username TEXT,
 			author_is_bot INTEGER,
 			content TEXT,
+			embeds_json TEXT,
 			event_ts TEXT,
 			recorded_at TEXT NOT NULL,
 			raw_json TEXT NOT NULL
@@ -165,6 +171,7 @@ func (s *Store) init() error {
 			author_username TEXT,
 			author_is_bot INTEGER,
 			content TEXT,
+			embeds_json TEXT,
 			message_type INTEGER,
 			flags INTEGER,
 			tts INTEGER,
@@ -265,6 +272,45 @@ func (s *Store) init() error {
 			return err
 		}
 	}
+	for _, table := range []string{"discord_events", "discord_messages"} {
+		if err := ensureColumn(s.db, table, "embeds_json", "TEXT"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureColumn(db *sql.DB, table, column, definition string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return fmt.Errorf("inspect %s schema: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("inspect %s column: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("inspect %s schema: %w", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close %s schema query: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, column, err)
+	}
 	return nil
 }
 
@@ -323,39 +369,43 @@ func (s *Store) Record(ctx context.Context, evt Event, projection any) error {
 		}
 		raw = string(data)
 	}
+	embedsJSON, replaceEmbeds, err := eventEmbedsJSON(projection, evt.Type, s.recordContent)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if err := s.insertEvent(ctx, tx, evt, raw); err != nil {
+	if err := s.insertEvent(ctx, tx, evt, raw, embedsJSON); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	if err := s.project(ctx, tx, evt, projection, raw); err != nil {
+	if err := s.project(ctx, tx, evt, projection, raw, embedsJSON, replaceEmbeds); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, evt Event, raw string) error {
+func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, evt Event, raw string, embedsJSON any) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO discord_events (
 		event_type, guild_id, channel_id, thread_id, parent_channel_id, message_id,
-		user_id, author_id, author_username, author_is_bot, content, event_ts, recorded_at, raw_json
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		user_id, author_id, author_username, author_is_bot, content, embeds_json, event_ts, recorded_at, raw_json
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		evt.Type, nullEmpty(evt.GuildID), nullEmpty(evt.ChannelID), nullEmpty(evt.ThreadID),
 		nullEmpty(evt.ParentChannelID), nullEmpty(evt.MessageID), nullEmpty(evt.UserID),
 		nullEmpty(evt.AuthorID), nullEmpty(evt.AuthorUsername), nullableBool(evt.AuthorIsBot),
-		nullEmpty(evt.Content), formatTime(evt.EventTS), formatTime(evt.RecordedAt), raw)
+		nullEmpty(evt.Content), embedsJSON, formatTime(evt.EventTS), formatTime(evt.RecordedAt), raw)
 	return err
 }
 
-func (s *Store) project(ctx context.Context, tx *sql.Tx, evt Event, payload any, raw string) error {
+func (s *Store) project(ctx context.Context, tx *sql.Tx, evt Event, payload any, raw string, embedsJSON any, replaceEmbeds bool) error {
 	switch v := payload.(type) {
 	case *discordgo.MessageCreate:
-		return s.upsertMessage(ctx, tx, v.Message, evt, raw, false)
+		return s.upsertMessage(ctx, tx, v.Message, evt, raw, embedsJSON, replaceEmbeds, false)
 	case *discordgo.MessageUpdate:
-		return s.upsertMessage(ctx, tx, v.Message, evt, raw, false)
+		return s.upsertMessage(ctx, tx, v.Message, evt, raw, embedsJSON, replaceEmbeds, false)
 	case *discordgo.MessageDelete:
 		return s.markMessageDeleted(ctx, tx, v.Message, evt, raw)
 	case *discordgo.MessageDeleteBulk:
@@ -392,7 +442,7 @@ func (s *Store) project(ctx context.Context, tx *sql.Tx, evt Event, payload any,
 	return nil
 }
 
-func (s *Store) upsertMessage(ctx context.Context, tx *sql.Tx, msg *discordgo.Message, evt Event, raw string, deleted bool) error {
+func (s *Store) upsertMessage(ctx context.Context, tx *sql.Tx, msg *discordgo.Message, evt Event, raw string, embedsJSON any, replaceEmbeds, deleted bool) error {
 	if msg == nil || msg.ID == "" {
 		return nil
 	}
@@ -415,9 +465,9 @@ func (s *Store) upsertMessage(ctx context.Context, tx *sql.Tx, msg *discordgo.Me
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO discord_messages (
 		message_id, guild_id, channel_id, thread_id, parent_channel_id, author_id,
-		author_username, author_is_bot, content, message_type, flags, tts, mention_everyone,
+		author_username, author_is_bot, content, embeds_json, message_type, flags, tts, mention_everyone,
 		pinned, webhook_id, edited_at, deleted_at, created_at, first_recorded_at, last_recorded_at, raw_json
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(message_id) DO UPDATE SET
 		guild_id=COALESCE(excluded.guild_id, discord_messages.guild_id),
 		channel_id=COALESCE(excluded.channel_id, discord_messages.channel_id),
@@ -427,6 +477,7 @@ func (s *Store) upsertMessage(ctx context.Context, tx *sql.Tx, msg *discordgo.Me
 		author_username=COALESCE(excluded.author_username, discord_messages.author_username),
 		author_is_bot=COALESCE(excluded.author_is_bot, discord_messages.author_is_bot),
 		content=excluded.content,
+		embeds_json=CASE WHEN ? THEN excluded.embeds_json ELSE discord_messages.embeds_json END,
 		message_type=excluded.message_type,
 		flags=excluded.flags,
 		tts=excluded.tts,
@@ -439,9 +490,10 @@ func (s *Store) upsertMessage(ctx context.Context, tx *sql.Tx, msg *discordgo.Me
 		last_recorded_at=excluded.last_recorded_at,
 		raw_json=excluded.raw_json`,
 		msg.ID, nullEmpty(msg.GuildID), nullEmpty(msg.ChannelID), nullEmpty(threadID), nullEmpty(parentID),
-		nullEmpty(authorID), nullEmpty(username), nullableBool(isBot), nullEmpty(content), int(msg.Type),
+		nullEmpty(authorID), nullEmpty(username), nullableBool(isBot), nullEmpty(content), embedsJSON, int(msg.Type),
 		int(msg.Flags), boolInt(msg.TTS), boolInt(msg.MentionEveryone), boolInt(msg.Pinned), nullEmpty(msg.WebhookID),
-		formatTimePtr(msg.EditedTimestamp), formatTime(deletedAt), formatTime(createdAt), formatTime(evt.RecordedAt), formatTime(evt.RecordedAt), raw)
+		formatTimePtr(msg.EditedTimestamp), formatTime(deletedAt), formatTime(createdAt), formatTime(evt.RecordedAt), formatTime(evt.RecordedAt), raw,
+		boolInt(replaceEmbeds))
 	if err != nil {
 		return err
 	}
@@ -594,10 +646,12 @@ func (s *Store) RecentTimeline(ctx context.Context, targetID string, limit int) 
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT kind, event_type, channel_id, target_id, thread_id, message_id, user_id, command, status, content, recorded_at,
-	original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, raw_json
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, event_type, channel_id, target_id, thread_id, message_id, user_id, author_id, author_username, webhook_id, command, status, content, recorded_at,
+	original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, embeds_json, raw_json
 FROM (
-	SELECT 'discord' AS kind, de.event_type, COALESCE(de.channel_id, '') AS channel_id, COALESCE(de.channel_id, '') AS target_id, COALESCE(de.thread_id, '') AS thread_id, COALESCE(de.message_id, '') AS message_id, COALESCE(de.user_id, '') AS user_id, '' AS command, '' AS status, COALESCE(de.content, '') AS content, de.recorded_at,
+	SELECT 'discord' AS kind, de.event_type, COALESCE(de.channel_id, '') AS channel_id, COALESCE(de.channel_id, '') AS target_id, COALESCE(de.thread_id, '') AS thread_id, COALESCE(de.message_id, '') AS message_id, COALESCE(de.user_id, '') AS user_id,
+		COALESCE(de.author_id, '') AS author_id, COALESCE(de.author_username, '') AS author_username, COALESCE(dm.webhook_id, '') AS webhook_id,
+		'' AS command, '' AS status, COALESCE(de.content, '') AS content, de.recorded_at,
 		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.author_id, '') ELSE '' END AS original_author_id,
 		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.author_username, '') ELSE '' END AS original_author_username,
 		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.content, '') ELSE '' END AS content_snippet,
@@ -608,15 +662,18 @@ FROM (
 			WHEN de.event_type = 'message_delete_bulk' THEN 'Discord gateway message_delete_bulk identifies deleted message IDs but not who deleted them.'
 			ELSE ''
 		END AS deletion_note,
+		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.embeds_json, '') ELSE COALESCE(de.embeds_json, '') END AS embeds_json,
 		COALESCE(de.raw_json, '') AS raw_json
 	FROM discord_events de
-	LEFT JOIN discord_messages dm ON de.event_type = 'message_delete' AND de.message_id = dm.message_id
+	LEFT JOIN discord_messages dm ON de.message_id = dm.message_id
 	WHERE de.channel_id = ? OR de.thread_id = ? OR de.parent_channel_id = ?
 	UNION ALL
-	SELECT 'bot' AS kind, event_type, COALESCE(channel_id, '') AS channel_id, COALESCE(target_id, '') AS target_id, COALESCE(thread_id, '') AS thread_id, COALESCE(message_id, '') AS message_id, COALESCE(user_id, '') AS user_id, COALESCE(command, '') AS command, COALESCE(status, '') AS status, COALESCE(content, '') AS content, recorded_at,
+	SELECT 'bot' AS kind, event_type, COALESCE(channel_id, '') AS channel_id, COALESCE(target_id, '') AS target_id, COALESCE(thread_id, '') AS thread_id, COALESCE(message_id, '') AS message_id, COALESCE(user_id, '') AS user_id,
+		'' AS author_id, '' AS author_username, '' AS webhook_id,
+		COALESCE(command, '') AS command, COALESCE(status, '') AS status, COALESCE(content, '') AS content, recorded_at,
 		'' AS original_author_id, '' AS original_author_username, '' AS content_snippet,
 		'' AS deletion_actor_id, '' AS deletion_actor_source, '' AS deletion_note,
-		'' AS raw_json
+		'' AS embeds_json, '' AS raw_json
 	FROM bot_audit_events
 	WHERE target_id = ? OR channel_id = ? OR thread_id = ? OR parent_channel_id = ?
 )
@@ -630,7 +687,7 @@ LIMIT ?`, targetID, targetID, targetID, targetID, targetID, targetID, targetID, 
 	var out []TimelineEvent
 	for rows.Next() {
 		var e TimelineEvent
-		if err := rows.Scan(&e.Kind, &e.Type, &e.ChannelID, &e.TargetID, &e.ThreadID, &e.MessageID, &e.UserID, &e.Command, &e.Status, &e.Content, &e.RecordedAt, &e.OriginalAuthorID, &e.OriginalAuthorUsername, &e.ContentSnippet, &e.DeletionActorID, &e.DeletionActorSource, &e.DeletionNote, &e.rawJSON); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Type, &e.ChannelID, &e.TargetID, &e.ThreadID, &e.MessageID, &e.UserID, &e.AuthorID, &e.AuthorUsername, &e.WebhookID, &e.Command, &e.Status, &e.Content, &e.RecordedAt, &e.OriginalAuthorID, &e.OriginalAuthorUsername, &e.ContentSnippet, &e.DeletionActorID, &e.DeletionActorSource, &e.DeletionNote, &e.embedsJSON, &e.rawJSON); err != nil {
 			return nil, err
 		}
 		normalizeTimelineEvent(&e)
@@ -830,6 +887,40 @@ func parseDiscordTime(raw string) time.Time {
 	return t
 }
 
+func eventEmbedsJSON(payload any, eventType string, recordContent bool) (any, bool, error) {
+	var message *discordgo.Message
+	switch value := payload.(type) {
+	case *discordgo.MessageCreate:
+		message = value.Message
+	case *discordgo.MessageUpdate:
+		message = value.Message
+	default:
+		return nil, false, nil
+	}
+	return storedMessageEmbedsJSON(message, eventType, recordContent)
+}
+
+func storedMessageEmbedsJSON(message *discordgo.Message, eventType string, recordContent bool) (any, bool, error) {
+	if message == nil {
+		return nil, false, nil
+	}
+	if !recordContent {
+		return nil, true, nil
+	}
+	if eventType == "message_update" && message.Embeds == nil {
+		return nil, false, nil
+	}
+	embeds := message.Embeds
+	if embeds == nil {
+		embeds = []*discordgo.MessageEmbed{}
+	}
+	raw, err := json.Marshal(embeds)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode message embeds: %w", err)
+	}
+	return string(raw), true, nil
+}
+
 func marshalPayload(payload any, recordContent bool) ([]byte, error) {
 	data, err := json.Marshal(payload)
 	if err != nil || recordContent {
@@ -847,11 +938,14 @@ func redactContent(v any) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, val := range x {
-			if k == "content" {
+			switch k {
+			case "content":
 				x[k] = nil
-				continue
+			case "embeds":
+				x[k] = []any{}
+			default:
+				redactContent(val)
 			}
-			redactContent(val)
 		}
 	case []any:
 		for _, item := range x {
@@ -895,10 +989,12 @@ func QueryTimelineReadOnly(dbPath string, opts TimelineQueryOptions) ([]Timeline
 
 	contentExpr := "''"
 	discordDeleteSnippetExpr := "''"
+	embedsExpr := "''"
 	botContentExpr := "''"
 	if opts.IncludeContent {
 		contentExpr = "COALESCE(de.content, '')"
 		discordDeleteSnippetExpr = "COALESCE(dm.content, '')"
+		embedsExpr = "CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.embeds_json, '') ELSE COALESCE(de.embeds_json, '') END"
 		botContentExpr = "COALESCE(content, '')"
 	}
 	discordFilter := ""
@@ -919,13 +1015,13 @@ func QueryTimelineReadOnly(dbPath string, opts TimelineQueryOptions) ([]Timeline
 	}
 	if strings.TrimSpace(opts.Contains) != "" {
 		needle := "%" + escapeLike(opts.Contains) + "%"
-		discordFilter += ` AND (de.event_type LIKE ? ESCAPE '\' OR de.channel_id LIKE ? ESCAPE '\' OR de.thread_id LIKE ? ESCAPE '\' OR de.message_id LIKE ? ESCAPE '\' OR de.user_id LIKE ? ESCAPE '\' OR de.author_id LIKE ? ESCAPE '\' OR de.author_username LIKE ? ESCAPE '\' OR dm.author_id LIKE ? ESCAPE '\' OR dm.author_username LIKE ? ESCAPE '\'`
-		for range 9 {
+		discordFilter += ` AND (de.event_type LIKE ? ESCAPE '\' OR de.channel_id LIKE ? ESCAPE '\' OR de.thread_id LIKE ? ESCAPE '\' OR de.message_id LIKE ? ESCAPE '\' OR de.user_id LIKE ? ESCAPE '\' OR de.author_id LIKE ? ESCAPE '\' OR de.author_username LIKE ? ESCAPE '\' OR dm.author_id LIKE ? ESCAPE '\' OR dm.author_username LIKE ? ESCAPE '\' OR dm.webhook_id LIKE ? ESCAPE '\'`
+		for range 10 {
 			discordArgs = append(discordArgs, needle)
 		}
 		if opts.SearchContent {
-			discordFilter += ` OR de.content LIKE ? ESCAPE '\' OR dm.content LIKE ? ESCAPE '\'`
-			discordArgs = append(discordArgs, needle, needle)
+			discordFilter += ` OR de.content LIKE ? ESCAPE '\' OR dm.content LIKE ? ESCAPE '\' OR de.embeds_json LIKE ? ESCAPE '\' OR dm.embeds_json LIKE ? ESCAPE '\'`
+			discordArgs = append(discordArgs, needle, needle, needle, needle)
 		}
 		discordFilter += ")"
 		botFilter += ` AND (event_type LIKE ? ESCAPE '\' OR channel_id LIKE ? ESCAPE '\' OR target_id LIKE ? ESCAPE '\' OR thread_id LIKE ? ESCAPE '\' OR message_id LIKE ? ESCAPE '\' OR user_id LIKE ? ESCAPE '\' OR username LIKE ? ESCAPE '\' OR command LIKE ? ESCAPE '\' OR status LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\'`
@@ -944,10 +1040,12 @@ func QueryTimelineReadOnly(dbPath string, opts TimelineQueryOptions) ([]Timeline
 	args = append(args, botArgs...)
 	args = append(args, opts.Limit, opts.Offset)
 
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT kind, event_type, channel_id, target_id, thread_id, message_id, user_id, command, status, content, recorded_at,
-	original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, raw_json
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT kind, event_type, channel_id, target_id, thread_id, message_id, user_id, author_id, author_username, webhook_id, command, status, content, recorded_at,
+	original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, embeds_json, raw_json
 FROM (
-	SELECT 'discord' AS kind, de.event_type, COALESCE(de.channel_id, '') AS channel_id, COALESCE(de.channel_id, '') AS target_id, COALESCE(de.thread_id, '') AS thread_id, COALESCE(de.message_id, '') AS message_id, COALESCE(de.user_id, '') AS user_id, '' AS command, '' AS status, %s AS content, de.recorded_at,
+	SELECT 'discord' AS kind, de.event_type, COALESCE(de.channel_id, '') AS channel_id, COALESCE(de.channel_id, '') AS target_id, COALESCE(de.thread_id, '') AS thread_id, COALESCE(de.message_id, '') AS message_id, COALESCE(de.user_id, '') AS user_id,
+		COALESCE(de.author_id, '') AS author_id, COALESCE(de.author_username, '') AS author_username, COALESCE(dm.webhook_id, '') AS webhook_id,
+		'' AS command, '' AS status, %s AS content, de.recorded_at,
 		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.author_id, '') ELSE '' END AS original_author_id,
 		CASE WHEN de.event_type = 'message_delete' THEN COALESCE(dm.author_username, '') ELSE '' END AS original_author_username,
 		CASE WHEN de.event_type = 'message_delete' THEN %s ELSE '' END AS content_snippet,
@@ -958,20 +1056,23 @@ FROM (
 			WHEN de.event_type = 'message_delete_bulk' THEN 'Discord gateway message_delete_bulk identifies deleted message IDs but not who deleted them. Correlate with Discord Guild Audit Log separately for moderator/bot deletions; self-deletes usually cannot be proven.'
 			ELSE ''
 		END AS deletion_note,
+		%s AS embeds_json,
 		COALESCE(de.raw_json, '') AS raw_json
 	FROM discord_events de
-	LEFT JOIN discord_messages dm ON de.event_type = 'message_delete' AND de.message_id = dm.message_id
+	LEFT JOIN discord_messages dm ON de.message_id = dm.message_id
 	WHERE (de.channel_id = ? OR de.thread_id = ? OR de.parent_channel_id = ?)%s
 	UNION ALL
-	SELECT 'bot' AS kind, event_type, COALESCE(channel_id, '') AS channel_id, COALESCE(target_id, '') AS target_id, COALESCE(thread_id, '') AS thread_id, COALESCE(message_id, '') AS message_id, COALESCE(user_id, '') AS user_id, COALESCE(command, '') AS command, COALESCE(status, '') AS status, %s AS content, recorded_at,
+	SELECT 'bot' AS kind, event_type, COALESCE(channel_id, '') AS channel_id, COALESCE(target_id, '') AS target_id, COALESCE(thread_id, '') AS thread_id, COALESCE(message_id, '') AS message_id, COALESCE(user_id, '') AS user_id,
+		'' AS author_id, '' AS author_username, '' AS webhook_id,
+		COALESCE(command, '') AS command, COALESCE(status, '') AS status, %s AS content, recorded_at,
 		'' AS original_author_id, '' AS original_author_username, '' AS content_snippet,
 		'' AS deletion_actor_id, '' AS deletion_actor_source, '' AS deletion_note,
-		'' AS raw_json
+		'' AS embeds_json, '' AS raw_json
 	FROM bot_audit_events
 	WHERE (target_id = ? OR channel_id = ? OR thread_id = ? OR parent_channel_id = ?)%s
 )
 ORDER BY recorded_at DESC
-LIMIT ? OFFSET ?`, contentExpr, discordDeleteSnippetExpr, discordFilter, botContentExpr, botFilter), args...)
+LIMIT ? OFFSET ?`, contentExpr, discordDeleteSnippetExpr, embedsExpr, discordFilter, botContentExpr, botFilter), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
@@ -980,7 +1081,7 @@ LIMIT ? OFFSET ?`, contentExpr, discordDeleteSnippetExpr, discordFilter, botCont
 	var out []TimelineEvent
 	for rows.Next() {
 		var e TimelineEvent
-		if err := rows.Scan(&e.Kind, &e.Type, &e.ChannelID, &e.TargetID, &e.ThreadID, &e.MessageID, &e.UserID, &e.Command, &e.Status, &e.Content, &e.RecordedAt, &e.OriginalAuthorID, &e.OriginalAuthorUsername, &e.ContentSnippet, &e.DeletionActorID, &e.DeletionActorSource, &e.DeletionNote, &e.rawJSON); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Type, &e.ChannelID, &e.TargetID, &e.ThreadID, &e.MessageID, &e.UserID, &e.AuthorID, &e.AuthorUsername, &e.WebhookID, &e.Command, &e.Status, &e.Content, &e.RecordedAt, &e.OriginalAuthorID, &e.OriginalAuthorUsername, &e.ContentSnippet, &e.DeletionActorID, &e.DeletionActorSource, &e.DeletionNote, &e.embedsJSON, &e.rawJSON); err != nil {
 			return nil, err
 		}
 		normalizeTimelineEvent(&e)
@@ -1008,6 +1109,9 @@ func normalizeTimelineEvent(e *TimelineEvent) {
 		return
 	}
 	e.ContentSnippet = compactSnippet(e.ContentSnippet, 240)
+	if strings.TrimSpace(e.embedsJSON) != "" {
+		_ = json.Unmarshal([]byte(e.embedsJSON), &e.Embeds)
+	}
 	if e.Type == "message_delete_bulk" {
 		e.DeletedMessageIDs = deletedMessageIDsFromRaw(e.rawJSON)
 		e.DeletedMessageCount = len(e.DeletedMessageIDs)
@@ -1056,5 +1160,5 @@ func AuditDBPath(dataDir string) string {
 // SchemaDescription returns a human-readable description of the scoped audit timeline
 // for use in MCP tool descriptions.
 func SchemaDescription() string {
-	return `Returns scoped audit timeline rows only. Available fields: kind, type, channel_id, target_id, thread_id, message_id, user_id, command, status, recorded_at, original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, deleted_message_count, deleted_message_ids. For message_delete rows, user_id/original_author_id identify the original author when known, not the deleter; Discord gateway delete events do not identify the deletion actor. For message_delete_bulk rows, deleted_message_ids lists the deleted IDs but still does not identify the deleter. Message content and content_snippet are omitted unless include_content is true and content retention is enabled. Supported filters: target_id, limit, contains, event_type, include_content. The tool cannot query raw tables or raw_json.`
+	return `Returns scoped audit timeline rows only. Available fields: kind, type, channel_id, target_id, thread_id, message_id, user_id, author_id, author_username, webhook_id, command, status, recorded_at, embeds, original_author_id, original_author_username, content_snippet, deletion_actor_id, deletion_actor_source, deletion_note, deleted_message_count, deleted_message_ids. Message content, embed descriptions and fields, and content_snippet are omitted unless include_content is true and content retention is enabled. For message_delete rows, user_id/original_author_id identify the original author when known, not the deleter; Discord gateway delete events do not identify the deletion actor. For message_delete_bulk rows, deleted_message_ids lists the deleted IDs but still does not identify the deleter. Supported filters: target_id, limit, contains, event_type, include_content. The tool cannot query raw tables or raw_json.`
 }

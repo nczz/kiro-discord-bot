@@ -124,7 +124,7 @@ Default bot-tools setup enables `bot_resolve_mentions` in the bot-owned MCP serv
 
 `bot_query_channel_history` is read-only and scoped to the current bot-tools channel or thread context. Use `target_id` only for the current channel/thread IDs from context: a parent channel ID includes child threads, and a thread ID narrows results to that thread.
 
-`query` is optional. Omit it for broad/exhaustive review of retained history, or provide a keyword/phrase to filter stored message and bot response content plus timeline metadata. Results are paginated JSON pages with `limit`, `offset`, `returned`, `has_more`, `next_offset`, and compact `results`; continue with `offset=next_offset` until `has_more=false` before summarizing full history.
+`query` is optional. Omit it for broad/exhaustive review of retained history, or provide a keyword/phrase to filter stored message text, webhook embed text and fields, bot responses, and timeline metadata. When audit content retention is enabled, results include webhook identity metadata and complete stored embeds alongside compact message snippets. Results are paginated JSON pages with `limit`, `offset`, `returned`, `has_more`, `next_offset`, and compact `results`; continue with `offset=next_offset` until `has_more=false` before summarizing full history.
 
 ## Usage Query Tool
 
@@ -139,8 +139,8 @@ The response is aggregate JSON for agent conversation: records, active users, cr
 
 - `limit`, from 1 to 100.
 - `event_type`, exact match.
-- `contains`, for metadata-field search.
+- `contains`, for metadata-field search; retained message and embed content is also searched when the authorized caller enables content search.
 - `target_id`, only when it matches the bound channel or thread context.
-- `include_content`, opt-in stored content and deleted-message snippets for manager-authorized audit questions.
+- `include_content`, opt-in stored message text, complete embeds, and deleted-message snippets for manager-authorized audit questions.
 
 For deletion rows, `original_author_id`, `original_author_username`, and `content_snippet` describe the deleted message when available. Bulk deletion rows include `deleted_message_count` and `deleted_message_ids`. `deletion_note` explains attribution limits. The tool returns timeline rows, not unrestricted SQL access.

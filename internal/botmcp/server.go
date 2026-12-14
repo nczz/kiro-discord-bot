@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/bwmarrin/discordgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/nczz/kiro-discord-bot/audit"
@@ -1163,7 +1164,7 @@ func firstNonEmpty(values ...string) string {
 
 func queryChannelHistoryTool() mcp.Tool {
 	return mcp.NewTool(ToolQueryChannelHistory,
-		mcp.WithDescription("Search stored Discord conversation history for the current bot-tools channel/thread context. Use this when users ask about prior discussion in this channel, this thread, here, or the current session. By default target_id is the current Discord target; pass the parent channel_id to search that channel including child threads, or pass thread_id to search only one thread. Query is optional: omit it for broad/exhaustive history review, or provide a keyword/phrase to filter stored message/bot response content and timeline metadata. Results are scoped to the bound channel/thread, read-only, and return compact content snippets only when audit content retention is enabled. Responses are paginated: if has_more is true, call this tool again with offset=next_offset and the same query/target_id/limit; for requests to review all matching history, continue until has_more is false before summarizing."),
+		mcp.WithDescription("Search stored Discord conversation history for the current bot-tools channel/thread context. Use this when users ask about prior discussion, webhook reports, or embed fields in this channel, this thread, here, or the current session. By default target_id is the current Discord target; pass the parent channel_id to search that channel including child threads, or pass thread_id to search only one thread. Query is optional: omit it for broad/exhaustive history review, or provide a keyword/phrase to filter stored message content, embed text, bot responses, and timeline metadata. Results are scoped to the bound channel/thread, read-only, and return compact content snippets plus complete stored embeds only when audit content retention is enabled. Responses are paginated: if has_more is true, call this tool again with offset=next_offset and the same query/target_id/limit; for requests to review all matching history, continue until has_more is false before summarizing."),
 		mcp.WithString("query", mcp.Description("Optional keyword or phrase to search in stored message/bot response content and timeline metadata. Omit for broad/exhaustive scoped history review.")),
 		mcp.WithString("target_id", mcp.Description("Optional channel or thread ID from the current Discord context. Defaults to the current bot-tools target. Use channel_id to include child threads; use thread_id to narrow to one thread.")),
 		mcp.WithNumber("limit", mcp.Description("Maximum rows to return, 1-50. Defaults to 20.")),
@@ -1572,21 +1573,25 @@ func channelHistoryPage(query, targetID string, limit, offset int, hasMore bool,
 }
 
 type channelHistoryResult struct {
-	Kind                   string `json:"kind"`
-	Type                   string `json:"type"`
-	ChannelID              string `json:"channel_id,omitempty"`
-	TargetID               string `json:"target_id,omitempty"`
-	ThreadID               string `json:"thread_id,omitempty"`
-	MessageID              string `json:"message_id,omitempty"`
-	UserID                 string `json:"user_id,omitempty"`
-	Command                string `json:"command,omitempty"`
-	Status                 string `json:"status,omitempty"`
-	RecordedAt             string `json:"recorded_at"`
-	ContentSnippet         string `json:"content_snippet,omitempty"`
-	OriginalAuthorID       string `json:"original_author_id,omitempty"`
-	OriginalAuthorUsername string `json:"original_author_username,omitempty"`
-	DeletionNote           string `json:"deletion_note,omitempty"`
-	DeletedMessageCount    int    `json:"deleted_message_count,omitempty"`
+	Kind                   string                    `json:"kind"`
+	Type                   string                    `json:"type"`
+	ChannelID              string                    `json:"channel_id,omitempty"`
+	TargetID               string                    `json:"target_id,omitempty"`
+	ThreadID               string                    `json:"thread_id,omitempty"`
+	MessageID              string                    `json:"message_id,omitempty"`
+	UserID                 string                    `json:"user_id,omitempty"`
+	AuthorID               string                    `json:"author_id,omitempty"`
+	AuthorUsername         string                    `json:"author_username,omitempty"`
+	WebhookID              string                    `json:"webhook_id,omitempty"`
+	Command                string                    `json:"command,omitempty"`
+	Status                 string                    `json:"status,omitempty"`
+	RecordedAt             string                    `json:"recorded_at"`
+	ContentSnippet         string                    `json:"content_snippet,omitempty"`
+	Embeds                 []*discordgo.MessageEmbed `json:"embeds,omitempty"`
+	OriginalAuthorID       string                    `json:"original_author_id,omitempty"`
+	OriginalAuthorUsername string                    `json:"original_author_username,omitempty"`
+	DeletionNote           string                    `json:"deletion_note,omitempty"`
+	DeletedMessageCount    int                       `json:"deleted_message_count,omitempty"`
 }
 
 func channelHistoryResults(rows []audit.TimelineEvent) []channelHistoryResult {
@@ -1604,10 +1609,14 @@ func channelHistoryResults(rows []audit.TimelineEvent) []channelHistoryResult {
 			ThreadID:               row.ThreadID,
 			MessageID:              row.MessageID,
 			UserID:                 row.UserID,
+			AuthorID:               row.AuthorID,
+			AuthorUsername:         row.AuthorUsername,
+			WebhookID:              row.WebhookID,
 			Command:                row.Command,
 			Status:                 row.Status,
 			RecordedAt:             row.RecordedAt,
 			ContentSnippet:         compactHistorySnippet(snippet, 500),
+			Embeds:                 row.Embeds,
 			OriginalAuthorID:       row.OriginalAuthorID,
 			OriginalAuthorUsername: row.OriginalAuthorUsername,
 			DeletionNote:           row.DeletionNote,

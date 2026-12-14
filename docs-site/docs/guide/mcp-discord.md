@@ -66,6 +66,8 @@ The direct tools still keep local content/file guards: Discord-friendly formatti
 
 `discord_list_members` and `discord_get_reactions` return JSON pages with the input `after` cursor and `next_after`; continue with `after=next_after` until `next_after` is empty. Limits are validated against Discord's endpoint bounds: 1–1000 members and 1–100 reaction users. `discord_get_user` performs direct Get User lookup without requiring a guild; optional `guild_id` or `channel_id` adds guild-member nickname, role, and join metadata. `discord_search_members` is a pure read-only guild member search and does not grant mention capability.
 
+`discord_read_messages` returns an oldest-first JSON page with `channel_id`, `before`, `next_before`, and `messages`; every message includes its ID, attachment metadata, and complete Discord embeds. Continue with `before=next_before` until `next_before` is empty. `discord_search_messages` uses the same backward scan cursor and searches message content, author names, and embed titles, descriptions, authors, footers, URLs, and fields. `discord_get_message` returns the same detail for one known ID. Empty `content` does not mean an embed is empty; inspect the `embeds` array. These tools require **View Channel**, **Read Message History**, and **Message Content Intent**.
+
 Discord's guild member list and search endpoints require the privileged **Server Members Intent**. Enable it when using `discord_list_members`, `discord_search_members`, or `bot_resolve_mentions` member lookup.
 
 ## Audit Boundary
@@ -93,7 +95,7 @@ For additional tools in Discord:
 
 | Group | Examples | Risk |
 | --- | --- | --- |
-| Read | `discord_list_channels`, `discord_list_members`, `discord_search_members`, `discord_get_user`, `discord_read_messages`, `discord_search_messages`, `discord_channel_info`, `discord_get_reactions`, `discord_list_roles` | Can expose guild structure, membership, roles, reaction users, or channel content to the agent |
+| Read | `discord_list_channels`, `discord_list_members`, `discord_search_members`, `discord_get_user`, `discord_read_messages`, `discord_get_message`, `discord_search_messages`, `discord_channel_info`, `discord_get_reactions`, `discord_list_roles` | Can expose guild structure, membership, roles, reaction users, or channel content to the agent |
 | Write | `discord_send_message`, `discord_reply_message`, `discord_send_embed` | Sends visible Discord messages without bot safe-egress redaction |
 | Thread | `discord_create_thread`, `discord_list_threads` | Creates or inspects conversation surfaces |
 | Management | `discord_edit_message`, `discord_pin_message`, `discord_edit_channel_topic` | Higher operational risk |

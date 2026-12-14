@@ -66,6 +66,8 @@ Direct tools 仍保留本機內容與檔案 guard：Discord-friendly formatting 
 
 `discord_list_members` 與 `discord_get_reactions` 會回傳 JSON pages，包含輸入的 `after` cursor 與 `next_after`；以 `after=next_after` 持續查詢，直到 `next_after` 為空。Limit 會依 Discord endpoint 邊界驗證：members 為 1–1000，reaction users 為 1–100。`discord_get_user` 直接執行 Get User，不再強制 guild；可選的 `guild_id` 或 `channel_id` 會附加 guild-member nickname、roles 與 join metadata。`discord_search_members` 是純 read-only guild member search，不會授予 mention capability。
 
+`discord_read_messages` 會回傳 oldest-first JSON page，包含 `channel_id`、`before`、`next_before` 與 `messages`；每則訊息都包含 ID、附件 metadata 與完整 Discord embeds。以 `before=next_before` 持續往較舊歷史翻頁，直到 `next_before` 為空。`discord_search_messages` 使用相同的 backward scan cursor，並搜尋 message content、author names，以及 embed title、description、author、footer、URL 與 fields。`discord_get_message` 會依已知 ID 回傳相同細節。`content` 為空不代表 embed 為空，必須檢查 `embeds` array。這些工具需要 **View Channel**、**Read Message History** 與 **Message Content Intent**。
+
 Discord 的 guild member list 與 search endpoints 需要 privileged **Server Members Intent**。若要使用 `discord_list_members`、`discord_search_members` 或 `bot_resolve_mentions` member lookup，必須啟用此 intent。
 
 ## Audit 邊界
@@ -93,7 +95,7 @@ Discord 的 guild member list 與 search endpoints 需要 privileged **Server Me
 
 | 群組 | 範例 | 風險 |
 | --- | --- | --- |
-| Read | `discord_list_channels`、`discord_list_members`、`discord_search_members`、`discord_get_user`、`discord_read_messages`、`discord_search_messages`、`discord_channel_info`、`discord_get_reactions`、`discord_list_roles` | 會讓 agent 看見 guild structure、members、roles、reaction users 或 channel content |
+| Read | `discord_list_channels`、`discord_list_members`、`discord_search_members`、`discord_get_user`、`discord_read_messages`、`discord_get_message`、`discord_search_messages`、`discord_channel_info`、`discord_get_reactions`、`discord_list_roles` | 會讓 agent 看見 guild structure、members、roles、reaction users 或 channel content |
 | Write | `discord_send_message`, `discord_reply_message`, `discord_send_embed` | 送出可見 Discord 訊息，不套用 bot safe-egress redaction |
 | Thread | `discord_create_thread`, `discord_list_threads` | 建立或檢視 conversation surfaces |
 | Management | `discord_edit_message`, `discord_pin_message`, `discord_edit_channel_topic` | 維運風險較高 |

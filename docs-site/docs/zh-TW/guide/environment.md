@@ -240,7 +240,7 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 | `AUDIT_LOG_DB` | `DATA_DIR/audit/discord.sqlite` | SQLite audit database 路徑。 |
 | `AUDIT_LOG_RETENTION_DAYS` | `0` | Audit 保留天數。`0` 表示全部保留。 |
 | `AUDIT_LOG_QUEUE_SIZE` | `1000` | Async audit queue 大小。滿載時 audit-only event 可能被丟棄並寫 log。 |
-| `AUDIT_LOG_RECORD_CONTENT` | `true` | 在 audit projection 與 raw event payload 中記錄訊息內容。 |
+| `AUDIT_LOG_RECORD_CONTENT` | `true` | 在 audit projection 與 raw event payload 中記錄訊息文字及完整 Discord embeds。 |
 | `AUDIT_LOG_RECORD_TYPING` | `false` | 記錄 Discord typing event。 |
 
 ## A2A NATS Custom Binding

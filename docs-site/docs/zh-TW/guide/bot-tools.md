@@ -124,7 +124,7 @@ Default bot-tools setup 會在 bot-owned MCP server 中啟用 `bot_resolve_menti
 
 `bot_query_channel_history` 是 read-only，且限制在目前 bot-tools channel 或 thread context。`target_id` 只能使用 context 中目前的 channel/thread ID：parent channel ID 會包含 child threads，thread ID 則只查該 thread。
 
-`query` 是 optional。若要 broad/exhaustive review 已保留的歷史可省略；若要篩選，則提供 keyword/phrase 搜尋 stored message、bot response content 與 timeline metadata。結果是 paginated JSON page，包含 `limit`、`offset`、`returned`、`has_more`、`next_offset` 與 compact `results`；要整理完整歷史時，必須用 `offset=next_offset` 持續查到 `has_more=false`。
+`query` 是 optional。若要 broad/exhaustive review 已保留的歷史可省略；若要篩選，則提供 keyword/phrase 搜尋 stored message text、webhook embed text 與 fields、bot responses 及 timeline metadata。Audit content retention 啟用時，結果會在 compact message snippets 之外包含 webhook identity metadata 與完整 stored embeds。結果是 paginated JSON page，包含 `limit`、`offset`、`returned`、`has_more`、`next_offset` 與 compact `results`；要整理完整歷史時，必須用 `offset=next_offset` 持續查到 `has_more=false`。
 
 ## Usage 查詢工具
 
@@ -139,8 +139,8 @@ Default bot-tools setup 會在 bot-owned MCP server 中啟用 `bot_resolve_menti
 
 - `limit`，範圍 1 到 100。
 - `event_type`，exact match。
-- `contains`，搜尋 metadata 欄位。
+- `contains`，搜尋 metadata 欄位；授權 caller 啟用 content search 時，也會搜尋已保留的訊息與 embed 內容。
 - `target_id`，只能是已綁定 channel 或 thread context。
-- `include_content`，針對 manager-authorized audit question 明確要求時，回傳已保留內容與 deleted-message snippets。
+- `include_content`，針對 manager-authorized audit question 明確要求時，回傳已保留訊息文字、完整 embeds 與 deleted-message snippets。
 
 刪除事件 row 會在可取得時提供 `original_author_id`、`original_author_username` 與 `content_snippet` 來描述被刪訊息；批量刪除 row 會提供 `deleted_message_count` 與 `deleted_message_ids`。`deletion_note` 會說明歸屬限制。這個工具回傳 timeline rows，不提供任意 SQL access。

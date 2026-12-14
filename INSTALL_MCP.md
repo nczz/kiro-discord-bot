@@ -61,6 +61,8 @@ MCP_DISCORD_UPLOAD_DENY_CASE_INSENSITIVE=
 
 `mcp-discord` is a pure Discord REST MCP server. `/mcp manage` decides which `discord_*` tools are exposed to the agent; Discord guild/channel access and write success are decided by the bot token and Discord API permissions. It does not consume bot target state. A Discord `403 Missing Access` means the token cannot access or act on that resource. Bot-task named mention grants use the separate default-enabled `bot_resolve_mentions` tool in `bot-tools`. Enable Discord's privileged Server Members Intent for `discord_list_members`, `discord_search_members`, and `bot_resolve_mentions` member lookup.
 
+For message inspection, `discord_read_messages` returns oldest-first JSON pages with IDs, attachments, complete embeds, and a `next_before` cursor. `discord_search_messages` searches message content, author names, and embed text/fields with the same cursor; `discord_get_message` returns one known message in the same shape. These tools depend on View Channel, Read Message History, and Message Content Intent.
+
 Then use `/mcp status` and `/mcp manage` in the target Discord channel.
 
 [mcp]: https://nczz.github.io/kiro-discord-bot/guide/mcp.html

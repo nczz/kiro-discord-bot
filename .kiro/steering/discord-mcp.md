@@ -57,6 +57,8 @@ description: Guidelines for operating as a Discord bot agent. The bot automatica
 
 `discord_list_members` 與 `discord_get_reactions` 必須暴露 `after` / `next_after` cursor pagination；`discord_get_user` 必須先走 direct Get User，只有呼叫者明確提供 `guild_id` 或 `channel_id` 時才附加 member metadata。
 
+`discord_read_messages` 必須回傳含 `before` / `next_before` cursor 的 oldest-first JSON page，以及 message IDs、attachments 與完整 embeds；`discord_search_messages` 必須搜尋 message content、author names 與 embed text/fields，並使用相同 cursor；`discord_get_message` 必須回傳相同的單則訊息資料。這些 tools 皆受 Discord token 的 View Channel、Read Message History 與 Message Content Intent 限制；不得把空白 `content` 解讀為 embed 也為空。
+
 `discord_download_attachment` 只應用於 Discord attachment/CDN URL；下載到本機後，回報實際儲存路徑即可。
 
 ## 資安稽核與不可繞過規則

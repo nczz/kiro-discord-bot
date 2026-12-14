@@ -24,7 +24,7 @@ Moderator or bot deletions may appear in Discord Guild Audit Log as `MESSAGE_DEL
 
 ## Content Recording
 
-`AUDIT_LOG_RECORD_CONTENT=true` records message content in audit projections and raw payloads. Set it to `false` when content retention is not acceptable for the deployment.
+`AUDIT_LOG_RECORD_CONTENT=true` records message text and complete Discord embeds—including titles, descriptions, authors, footers, URLs, and fields—in audit projections. Scoped `bot_query_channel_history` and manager-authorized `bot_query_audit include_content:true` queries can return those retained embeds without exposing raw audit tables or `raw_json`. Set content recording to `false` when this retention is not acceptable; new raw payloads then redact both message `content` and `embeds`, and scoped queries cannot search or return them.
 
 Use `AUDIT_LOG_RETENTION_DAYS` to prune old rows. The default `0` keeps all audit data.
 

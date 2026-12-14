@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/bwmarrin/discordgo"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -1468,8 +1469,8 @@ func TestQueryChannelHistoryToolDocumentsCurrentContext(t *testing.T) {
 	if tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
 		t.Fatalf("channel history destructiveHint = %+v, want false", tool.Annotations.DestructiveHint)
 	}
-	if !strings.Contains(tool.Description, "current bot-tools channel/thread context") || !strings.Contains(tool.Description, "including child threads") || !strings.Contains(tool.Description, "Query is optional") || !strings.Contains(tool.Description, "continue until has_more is false") {
-		t.Fatalf("history tool description should document current context and thread inclusion: %q", tool.Description)
+	if !strings.Contains(tool.Description, "current bot-tools channel/thread context") || !strings.Contains(tool.Description, "including child threads") || !strings.Contains(tool.Description, "embed fields") || !strings.Contains(tool.Description, "continue until has_more is false") {
+		t.Fatalf("history tool description should document current context, embeds, and thread inclusion: %q", tool.Description)
 	}
 	for _, field := range []string{"query", "target_id", "limit", "offset"} {
 		if _, ok := tool.InputSchema.Properties[field].(map[string]any); !ok {
@@ -1491,14 +1492,18 @@ func TestQueryChannelHistoryToolDocumentsCurrentContext(t *testing.T) {
 
 func TestChannelHistoryResultsReturnCompactContentSnippet(t *testing.T) {
 	rows := []audit.TimelineEvent{{
-		Kind:       "discord",
-		Type:       "message_create",
-		ChannelID:  "channel-1",
-		ThreadID:   "thread-1",
-		MessageID:  "msg-1",
-		UserID:     "user-1",
-		Content:    strings.Repeat("keyword ", 100),
-		RecordedAt: "2026-01-01T00:00:00Z",
+		Kind:           "discord",
+		Type:           "message_create",
+		ChannelID:      "channel-1",
+		ThreadID:       "thread-1",
+		MessageID:      "msg-1",
+		UserID:         "user-1",
+		AuthorID:       "webhook-author",
+		AuthorUsername: "Captain Hook",
+		WebhookID:      "webhook-1",
+		Content:        strings.Repeat("keyword ", 100),
+		Embeds:         []*discordgo.MessageEmbed{{Title: "Webhook report", Fields: []*discordgo.MessageEmbedField{{Name: "Contact", Value: "reporter@example.invalid"}}}},
+		RecordedAt:     "2026-01-01T00:00:00Z",
 	}}
 	got := channelHistoryResults(rows)
 	if len(got) != 1 {
@@ -1507,8 +1512,14 @@ func TestChannelHistoryResultsReturnCompactContentSnippet(t *testing.T) {
 	if got[0].ThreadID != "thread-1" || got[0].MessageID != "msg-1" {
 		t.Fatalf("result metadata not preserved: %+v", got[0])
 	}
+	if got[0].AuthorID != "webhook-author" || got[0].AuthorUsername != "Captain Hook" || got[0].WebhookID != "webhook-1" {
+		t.Fatalf("webhook identity not preserved: %+v", got[0])
+	}
 	if !strings.Contains(got[0].ContentSnippet, "keyword") || len([]rune(got[0].ContentSnippet)) > 500 {
 		t.Fatalf("snippet not compacted as expected: %q", got[0].ContentSnippet)
+	}
+	if len(got[0].Embeds) != 1 || len(got[0].Embeds[0].Fields) != 1 || got[0].Embeds[0].Fields[0].Value != "reporter@example.invalid" {
+		t.Fatalf("embed details not preserved: %+v", got[0].Embeds)
 	}
 }
 

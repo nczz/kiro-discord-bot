@@ -239,7 +239,7 @@ These variables configure the standalone `webshare-relay` process, not the main 
 | `AUDIT_LOG_DB` | `DATA_DIR/audit/discord.sqlite` | SQLite audit database path. |
 | `AUDIT_LOG_RETENTION_DAYS` | `0` | Audit retention. `0` keeps all rows. |
 | `AUDIT_LOG_QUEUE_SIZE` | `1000` | Async audit queue size. If full, audit-only events may be dropped and logged. |
-| `AUDIT_LOG_RECORD_CONTENT` | `true` | Include message content in audit projections and raw event payloads. |
+| `AUDIT_LOG_RECORD_CONTENT` | `true` | Include message text and complete Discord embeds in audit projections and raw event payloads. |
 | `AUDIT_LOG_RECORD_TYPING` | `false` | Record Discord typing events. |
 
 

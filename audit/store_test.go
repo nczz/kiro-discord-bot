@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"github.com/nczz/kiro-discord-bot/a2a"
 	"path/filepath"
@@ -41,6 +42,11 @@ func TestStoreRecordsMessageProjection(t *testing.T) {
 			Size:        42,
 			URL:         "https://cdn.discordapp.com/attachments/a1",
 		}},
+		Embeds: []*discordgo.MessageEmbed{{
+			Title:       "Webhook report",
+			Description: "Reported detail",
+			Fields:      []*discordgo.MessageEmbedField{{Name: "Contact", Value: "reporter@example.invalid"}},
+		}},
 	}
 	payload := &discordgo.MessageCreate{Message: msg}
 	evt := EventFromPayload("message_create", payload, func(string) string { return "" })
@@ -51,12 +57,19 @@ func TestStoreRecordsMessageProjection(t *testing.T) {
 	db := openTestDB(t, filepath.Join(dir, "discord.sqlite"))
 	defer db.Close()
 
-	var content, authorID string
-	if err := db.QueryRow(`SELECT content, author_id FROM discord_messages WHERE message_id='m1'`).Scan(&content, &authorID); err != nil {
+	var content, authorID, embedsJSON string
+	if err := db.QueryRow(`SELECT content, author_id, embeds_json FROM discord_messages WHERE message_id='m1'`).Scan(&content, &authorID, &embedsJSON); err != nil {
 		t.Fatalf("query message: %v", err)
 	}
 	if content != "hello" || authorID != "u1" {
 		t.Fatalf("message projection = content %q author %q", content, authorID)
+	}
+	var embeds []*discordgo.MessageEmbed
+	if err := json.Unmarshal([]byte(embedsJSON), &embeds); err != nil {
+		t.Fatalf("decode embeds: %v", err)
+	}
+	if len(embeds) != 1 || len(embeds[0].Fields) != 1 || embeds[0].Fields[0].Value != "reporter@example.invalid" {
+		t.Fatalf("stored embeds = %#v", embeds)
 	}
 
 	var filename string
@@ -95,6 +108,11 @@ func TestStoreRedactsProjectedContent(t *testing.T) {
 		Content:   "secret",
 		Timestamp: time.Now(),
 		Author:    &discordgo.User{ID: "u1", Username: "alice"},
+		Embeds: []*discordgo.MessageEmbed{{
+			Title:       "private embed",
+			Description: "private description",
+			Fields:      []*discordgo.MessageEmbedField{{Name: "Contact", Value: "private@example.invalid"}},
+		}},
 	}}
 	evt := EventFromPayload("message_create", payload, func(string) string { return "" })
 	if err := store.Record(context.Background(), evt, payload); err != nil {
@@ -103,16 +121,99 @@ func TestStoreRedactsProjectedContent(t *testing.T) {
 
 	db := openTestDB(t, filepath.Join(dir, "discord.sqlite"))
 	defer db.Close()
-	var content sql.NullString
+	var content, embedsJSON sql.NullString
 	var raw string
-	if err := db.QueryRow(`SELECT content, raw_json FROM discord_messages WHERE message_id='m1'`).Scan(&content, &raw); err != nil {
+	if err := db.QueryRow(`SELECT content, embeds_json, raw_json FROM discord_messages WHERE message_id='m1'`).Scan(&content, &embedsJSON, &raw); err != nil {
 		t.Fatalf("query message: %v", err)
 	}
-	if content.Valid {
-		t.Fatalf("expected redacted projected content, got %q", content.String)
+	if content.Valid || embedsJSON.Valid {
+		t.Fatalf("expected redacted projected content and embeds, got content=%q embeds=%q", content.String, embedsJSON.String)
 	}
-	if raw == "" || strings.Contains(raw, "secret") {
-		t.Fatalf("expected redacted raw_json, got %q", raw)
+	for _, secret := range []string{"secret", "private embed", "private description", "private@example.invalid"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("raw_json retained %q: %s", secret, raw)
+		}
+	}
+
+	content = sql.NullString{}
+	embedsJSON = sql.NullString{}
+	if err := db.QueryRow(`SELECT content, embeds_json, raw_json FROM discord_events WHERE message_id='m1'`).Scan(&content, &embedsJSON, &raw); err != nil {
+		t.Fatalf("query event: %v", err)
+	}
+	if content.Valid || embedsJSON.Valid {
+		t.Fatalf("expected redacted event content and embeds, got content=%q embeds=%q", content.String, embedsJSON.String)
+	}
+	for _, secret := range []string{"secret", "private embed", "private description", "private@example.invalid"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("event raw_json retained %q: %s", secret, raw)
+		}
+	}
+}
+
+func TestStoreMessageUpdatePreservesOmittedEmbedsAndClearsExplicitEmptyEmbeds(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "discord.sqlite")
+	store, err := Open(Config{Enabled: true, DBPath: dbPath, RecordContent: true})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	create := &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID:        "m1",
+		GuildID:   "g1",
+		ChannelID: "c1",
+		Timestamp: time.Now(),
+		Embeds:    []*discordgo.MessageEmbed{{Title: "Initial report"}},
+	}}
+	if err := store.Record(context.Background(), EventFromPayload("message_create", create, func(string) string { return "" }), create); err != nil {
+		t.Fatalf("record create: %v", err)
+	}
+	omitted := &discordgo.MessageUpdate{Message: &discordgo.Message{ID: "m1", GuildID: "g1", ChannelID: "c1", Content: "edited"}}
+	if err := store.Record(context.Background(), EventFromPayload("message_update", omitted, func(string) string { return "" }), omitted); err != nil {
+		t.Fatalf("record update with omitted embeds: %v", err)
+	}
+
+	db := openTestDB(t, dbPath)
+	defer db.Close()
+	var embedsJSON string
+	if err := db.QueryRow(`SELECT embeds_json FROM discord_messages WHERE message_id='m1'`).Scan(&embedsJSON); err != nil {
+		t.Fatalf("query preserved embeds: %v", err)
+	}
+	if !strings.Contains(embedsJSON, "Initial report") {
+		t.Fatalf("omitted update replaced embeds: %s", embedsJSON)
+	}
+
+	cleared := &discordgo.MessageUpdate{Message: &discordgo.Message{ID: "m1", GuildID: "g1", ChannelID: "c1", Embeds: []*discordgo.MessageEmbed{}}}
+	if err := store.Record(context.Background(), EventFromPayload("message_update", cleared, func(string) string { return "" }), cleared); err != nil {
+		t.Fatalf("record update clearing embeds: %v", err)
+	}
+	if err := db.QueryRow(`SELECT embeds_json FROM discord_messages WHERE message_id='m1'`).Scan(&embedsJSON); err != nil {
+		t.Fatalf("query cleared embeds: %v", err)
+	}
+	if embedsJSON != "[]" {
+		t.Fatalf("explicit empty embeds stored as %q, want []", embedsJSON)
+	}
+}
+
+func TestEnsureColumnMigratesExistingAuditTable(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "audit.sqlite"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE discord_events (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if err := ensureColumn(db, "discord_events", "embeds_json", "TEXT"); err != nil {
+		t.Fatalf("ensure embeds column: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('discord_events') WHERE name='embeds_json'`).Scan(&count); err != nil {
+		t.Fatalf("query migrated column: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("embeds_json columns = %d, want 1", count)
 	}
 }
 
@@ -356,7 +457,11 @@ func TestQueryTimelineReadOnlyOmitsContentByDefault(t *testing.T) {
 	}
 	defer store.Close()
 
-	msg := &discordgo.Message{ID: "m1", GuildID: "g1", ChannelID: "c1", Content: "secret", Timestamp: time.Now(), Author: &discordgo.User{ID: "u1", Username: "alice"}}
+	msg := &discordgo.Message{
+		ID: "m1", GuildID: "g1", ChannelID: "c1", Content: "secret", Timestamp: time.Now(),
+		Author: &discordgo.User{ID: "u1", Username: "alice"},
+		Embeds: []*discordgo.MessageEmbed{{Description: "private embed", Fields: []*discordgo.MessageEmbedField{{Name: "Contact", Value: "private@example.invalid"}}}},
+	}
 	payload := &discordgo.MessageCreate{Message: msg}
 	if err := store.Record(context.Background(), EventFromPayload("message_create", payload, func(string) string { return "" }), payload); err != nil {
 		t.Fatalf("record message: %v", err)
@@ -369,16 +474,16 @@ func TestQueryTimelineReadOnlyOmitsContentByDefault(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	if events[0].Content != "" {
-		t.Fatalf("content = %q, want omitted", events[0].Content)
+	if events[0].Content != "" || len(events[0].Embeds) != 0 {
+		t.Fatalf("content or embeds returned without include_content: %+v", events[0])
 	}
 
-	events, err = QueryTimelineReadOnly(dbPath, TimelineQueryOptions{GuildID: "g1", TargetID: "c1", Contains: "secret", Limit: 10})
+	events, err = QueryTimelineReadOnly(dbPath, TimelineQueryOptions{GuildID: "g1", TargetID: "c1", Contains: "private@example.invalid", Limit: 10})
 	if err != nil {
 		t.Fatalf("query hidden content: %v", err)
 	}
 	if len(events) != 0 {
-		t.Fatalf("hidden content search returned events: %+v", events)
+		t.Fatalf("hidden embed content search returned events: %+v", events)
 	}
 }
 
@@ -434,6 +539,66 @@ func TestQueryTimelineReadOnlySearchesContentAcrossChannelThreads(t *testing.T) 
 	}
 	if !seen["parent-match"] || !seen["thread-match"] || seen["other-thread"] {
 		t.Fatalf("unexpected search results: %+v", events)
+	}
+}
+
+func TestQueryTimelineReadOnlySearchesAndReturnsWebhookEmbedFields(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "discord.sqlite")
+	store, err := Open(Config{Enabled: true, DBPath: dbPath, RecordContent: true})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	message := &discordgo.Message{
+		ID:        "webhook-message",
+		GuildID:   "g1",
+		ChannelID: "c1",
+		Timestamp: time.Now(),
+		WebhookID: "webhook-1",
+		Author:    &discordgo.User{ID: "webhook-author", Username: "Captain Hook", Bot: true},
+		Embeds: []*discordgo.MessageEmbed{{
+			Title:       "Data correction",
+			Description: "The listing is outdated",
+			Fields:      []*discordgo.MessageEmbedField{{Name: "Contact", Value: "reporter@example.invalid"}},
+		}},
+	}
+	payload := &discordgo.MessageCreate{Message: message}
+	if err := store.Record(context.Background(), EventFromPayload("message_create", payload, func(string) string { return "" }), payload); err != nil {
+		t.Fatalf("record webhook message: %v", err)
+	}
+
+	events, err := QueryTimelineReadOnly(dbPath, TimelineQueryOptions{
+		GuildID:        "g1",
+		TargetID:       "c1",
+		Contains:       "reporter@example.invalid",
+		IncludeContent: true,
+		SearchContent:  true,
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatalf("query embed content: %v", err)
+	}
+	if len(events) != 1 || events[0].MessageID != "webhook-message" || events[0].AuthorUsername != "Captain Hook" || events[0].WebhookID != "webhook-1" || len(events[0].Embeds) != 1 {
+		t.Fatalf("embed search events = %+v", events)
+	}
+	embed := events[0].Embeds[0]
+	if embed.Description != "The listing is outdated" || len(embed.Fields) != 1 || embed.Fields[0].Value != "reporter@example.invalid" {
+		t.Fatalf("embed details = %#v", embed)
+	}
+
+	events, err = QueryTimelineReadOnly(dbPath, TimelineQueryOptions{
+		GuildID:  "g1",
+		TargetID: "c1",
+		Contains: "webhook-1",
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("query webhook identity: %v", err)
+	}
+	if len(events) != 1 || events[0].AuthorUsername != "Captain Hook" {
+		t.Fatalf("webhook identity search events = %+v", events)
 	}
 }
 
@@ -550,7 +715,12 @@ func TestQueryTimelineReadOnlyDecoratesMessageDeleteFromProjection(t *testing.T)
 		ChannelID: "thread-1",
 		Content:   "private detail that should be summarized for authorized audit only",
 		Timestamp: time.Now(),
+		WebhookID: "webhook-delete",
 		Author:    &discordgo.User{ID: "author-1", Username: "alice"},
+		Embeds: []*discordgo.MessageEmbed{{
+			Title:  "Deleted webhook report",
+			Fields: []*discordgo.MessageEmbedField{{Name: "Contact", Value: "deleted@example.invalid"}},
+		}},
 	}
 	createPayload := &discordgo.MessageCreate{Message: created}
 	if err := store.Record(context.Background(), EventFromPayload("message_create", createPayload, func(string) string { return "channel-1" }), createPayload); err != nil {
@@ -617,6 +787,9 @@ func TestQueryTimelineReadOnlyDecoratesMessageDeleteFromProjection(t *testing.T)
 	}
 	if len(events) != 1 || !strings.Contains(events[0].ContentSnippet, "private detail") {
 		t.Fatalf("content snippet not returned for authorized content query: %+v", events)
+	}
+	if events[0].WebhookID != "webhook-delete" || len(events[0].Embeds) != 1 || events[0].Embeds[0].Fields[0].Value != "deleted@example.invalid" {
+		t.Fatalf("deleted webhook details not returned from projection: %+v", events[0])
 	}
 }
 

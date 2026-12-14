@@ -438,29 +438,25 @@ func main() {
 	// 2. Read messages
 	s.AddTool(
 		discordReadTool("discord_read_messages",
-			mcp.WithDescription("Read recent messages from a channel"),
+			mcp.WithDescription("Read recent messages as oldest-first JSON with IDs, attachments, complete embeds, and a next_before cursor"),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Channel ID")),
-			mcp.WithNumber("limit", mcp.Description("Number of messages, max 100, default 20")),
+			mcp.WithNumber("limit", mcp.Description("Number of messages, 1-100, default 20")),
+			mcp.WithString("before", mcp.Description("Optional message ID; return messages before it for backward pagination")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := ensureDiscord(); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			chID, _ := req.RequireString("channel_id")
-			limit := int(req.GetFloat("limit", 20))
-			if limit > 100 {
-				limit = 100
-			}
-			msgs, err := dg.ChannelMessages(chID, limit, "", "", "")
+			limit, err := discordPageLimit(req.GetFloat("limit", 20), 100)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			var lines []string
-			for i := len(msgs) - 1; i >= 0; i-- {
-				m := msgs[i]
-				lines = append(lines, fmt.Sprintf("[%s] %s: %s", time.Time(m.Timestamp).Format(time.RFC3339), m.Author.Username, m.Content))
+			raw, err := discordReadMessagesJSON(strings.TrimSpace(chID), strings.TrimSpace(req.GetString("before", "")), limit)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
-			return mcp.NewToolResultText(strings.Join(lines, "\n")), nil
+			return mcp.NewToolResultText(raw), nil
 		},
 	)
 
@@ -563,10 +559,11 @@ func main() {
 	// 7. Search messages
 	s.AddTool(
 		discordReadTool("discord_search_messages",
-			mcp.WithDescription("Search recent messages in a channel by keyword"),
+			mcp.WithDescription("Search recent message content, author names, and embed text as oldest-first JSON; continue backward with next_before"),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Channel ID")),
-			mcp.WithString("query", mcp.Required(), mcp.Description("Search keyword")),
-			mcp.WithNumber("limit", mcp.Description("Messages to scan, default 50")),
+			mcp.WithString("query", mcp.Required(), mcp.Description("Case-insensitive search keyword")),
+			mcp.WithNumber("limit", mcp.Description("Messages to scan, 1-100, default 50")),
+			mcp.WithString("before", mcp.Description("Optional message ID; scan messages before it for backward pagination")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := ensureDiscord(); err != nil {
@@ -574,24 +571,19 @@ func main() {
 			}
 			chID, _ := req.RequireString("channel_id")
 			query, _ := req.RequireString("query")
-			limit := int(req.GetFloat("limit", 50))
-			msgs, err := dg.ChannelMessages(chID, limit, "", "", "")
+			query = strings.TrimSpace(query)
+			if query == "" {
+				return mcp.NewToolResultError("query is required"), nil
+			}
+			limit, err := discordPageLimit(req.GetFloat("limit", 50), 100)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			q := strings.ToLower(query)
-			var lines []string
-			for i := len(msgs) - 1; i >= 0; i-- {
-				m := msgs[i]
-				if strings.Contains(strings.ToLower(m.Content), q) {
-					t := time.Time(m.Timestamp)
-					lines = append(lines, fmt.Sprintf("[%s] %s: %s", t.Format(time.RFC3339), m.Author.Username, m.Content))
-				}
+			raw, err := discordSearchMessagesJSON(strings.TrimSpace(chID), query, strings.TrimSpace(req.GetString("before", "")), limit)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if len(lines) == 0 {
-				return mcp.NewToolResultText("No matches."), nil
-			}
-			return mcp.NewToolResultText(strings.Join(lines, "\n")), nil
+			return mcp.NewToolResultText(raw), nil
 		},
 	)
 
@@ -822,7 +814,7 @@ func main() {
 	// 14. Get message
 	s.AddTool(
 		discordReadTool("discord_get_message",
-			mcp.WithDescription("Get a single message by ID"),
+			mcp.WithDescription("Get one message as JSON with attachments and complete embeds, including fields"),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Channel ID")),
 			mcp.WithString("message_id", mcp.Required(), mcp.Description("Message ID")),
 		),
@@ -832,20 +824,11 @@ func main() {
 			}
 			chID, _ := req.RequireString("channel_id")
 			msgID, _ := req.RequireString("message_id")
-			m, err := dg.ChannelMessage(chID, msgID)
+			raw, err := discordGetMessageJSON(strings.TrimSpace(chID), strings.TrimSpace(msgID))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			t := time.Time(m.Timestamp).Format(time.RFC3339)
-			var parts []string
-			parts = append(parts, fmt.Sprintf("id: %s\nauthor: %s (%s)\ntime: %s\ncontent: %s", m.ID, m.Author.Username, m.Author.ID, t, m.Content))
-			for _, a := range m.Attachments {
-				parts = append(parts, fmt.Sprintf("attachment: %s (%d bytes) %s", a.Filename, a.Size, a.URL))
-			}
-			for _, e := range m.Embeds {
-				parts = append(parts, fmt.Sprintf("embed: %s — %s", e.Title, e.Description))
-			}
-			return mcp.NewToolResultText(strings.Join(parts, "\n")), nil
+			return mcp.NewToolResultText(raw), nil
 		},
 	)
 

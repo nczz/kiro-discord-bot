@@ -122,6 +122,40 @@ Verification:
 
 - Regression tests should cover default ignore, enabled + leading mention acceptance, missing/non-leading mention rejection, persistence, command status hint, and runtime routing past the bot-authored message gate.
 
+### Webhook Embeds Belong To Scoped Audit History, Not Automatic Ingress
+
+Decision:
+
+- Discord Gateway message creates and updates persist complete embed payloads through `audit.Store` only when `AUDIT_LOG_RECORD_CONTENT=true`.
+- `bot_query_channel_history` is the normal bot-owned path for agents to inspect retained webhook titles, descriptions, fields, authors, footers, and URLs in the current channel/thread scope. Manager-authorized `bot_query_audit include_content:true` may expose the same retained details.
+- `mcp-discord` remains a pure live Discord REST surface for current-state lookup and recovery; it is not the canonical bot history store.
+
+Context:
+
+- Embed-only webhook messages have empty `Message.Content`, but Discord supplies report details under `Message.Embeds`. The old audit projection stored only text content, while direct MCP reads omitted IDs or embed fields.
+- Persisting an observed message and admitting it as agent work are different security decisions. Webhook display names are spoofable, webhook URLs are bearer capabilities, and automatic execution would weaken the existing ingress gate.
+
+Rejected alternatives:
+
+- Depending only on `discord_*` live reads was rejected because history should remain queryable through the bot-owned, target-scoped audit path and may need to survive Discord-side deletion.
+- Exposing `raw_json` or arbitrary SQL was rejected because it bypasses the scoped history contract and content-retention controls.
+- Treating embed-only webhook messages as prompts was rejected because persistence must not grant execution authority.
+
+Current scope:
+
+- Audit projections retain embeds, author metadata, and webhook IDs; content search includes embed text and fields.
+- `AUDIT_LOG_RECORD_CONTENT=false` removes message content and embeds from new raw payloads and projections.
+- Message updates preserve stored embeds when Discord omits the field and clear them only when Discord explicitly sends an empty embed array.
+- Tagged webhook prompt admission remains unchanged.
+
+Future trigger:
+
+- Add per-integration webhook authentication or selective retention only when operators need different execution or privacy policy per webhook identity.
+
+Verification:
+
+- Regression coverage must prove complete field persistence and query, target/guild scoping, content-disabled redaction, message-update preserve/clear semantics, schema migration, MCP pagination, and unchanged webhook ingress gates.
+
 ### Deployment Operations Reports Are Transport-Neutral Out-Of-Band Egress
 
 Decision:
