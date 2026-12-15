@@ -31,6 +31,7 @@ type fakeMonitorDeps struct {
 	usageLimitMessage  string
 	usageLimitUser     string
 	rejectEmptyOwner   bool
+	targetUnavailable  bool
 
 	startCalls    int
 	deliverCalls  int
@@ -49,7 +50,8 @@ func (f *fakeMonitorDeps) StartTempAgent(_, _, _, _ string) (*acp.Agent, error) 
 	return &acp.Agent{}, nil
 }
 
-func (f *fakeMonitorDeps) StopTempAgent(*acp.Agent) {}
+func (f *fakeMonitorDeps) StopTempAgent(*acp.Agent)    {}
+func (f *fakeMonitorDeps) TargetAvailable(string) bool { return !f.targetUnavailable }
 
 func (f *fakeMonitorDeps) ChannelInitialized(string) bool { return f.initialized }
 

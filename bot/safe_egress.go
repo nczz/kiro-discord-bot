@@ -68,6 +68,63 @@ func (t *safeEgressTask) DrainChannel(channelID string) int {
 	}
 	return delivered
 }
+func (t *safeEgressTask) PendingTargetIDs() []string {
+	if t == nil || t.bot == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	actions, err := botegress.ReadPending(t.bot.dataDir)
+	if err != nil {
+		log.Printf("[safe-egress] list pending targets: %v", err)
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for _, action := range actions {
+		if id := strings.TrimSpace(action.ChannelID); id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	return out
+}
+
+// DiscardTargets removes queued egress for Discord targets that can no longer
+// receive it. Transient upload files are cleaned through the normal path.
+func (t *safeEgressTask) DiscardTargets(targetIDs []string) int {
+	if t == nil || t.bot == nil || len(targetIDs) == 0 {
+		return 0
+	}
+	targets := make(map[string]struct{}, len(targetIDs))
+	for _, id := range targetIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			targets[id] = struct{}{}
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	actions, err := botegress.ReadPending(t.bot.dataDir)
+	if err != nil {
+		log.Printf("[safe-egress] discard targets read pending: %v", err)
+		return 0
+	}
+	removed := 0
+	for _, action := range actions {
+		if _, ok := targets[strings.TrimSpace(action.ChannelID)]; !ok {
+			continue
+		}
+		t.removeTransientFile(action)
+		if err := botegress.RemovePending(t.bot.dataDir, action.ID); err != nil {
+			log.Printf("[safe-egress] discard action %s: %v", action.ID, err)
+			continue
+		}
+		removed++
+	}
+	return removed
+}
 
 func (t *safeEgressTask) processAndRemove(action botegress.Action) bool {
 	defer t.removeTransientFile(action)

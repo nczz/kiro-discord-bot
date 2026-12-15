@@ -1089,10 +1089,8 @@ func (b *Bot) handleThreadDelete(ds *discordgo.Session, t *discordgo.ThreadDelet
 	if t == nil || t.Channel == nil || !b.isMyGuild(t.GuildID) {
 		return
 	}
-	if b.manager != nil {
-		b.manager.ClearConversationLease(t.ID)
-	}
 	b.broadcastWebShareThreadLifecycle(context.Background(), t.Channel, "deleted")
+	b.deactivateDiscordTarget(context.Background(), t.ID, t.ParentID, true)
 }
 
 func (b *Bot) handleMessageUpdate(ds *discordgo.Session, m *discordgo.MessageUpdate) {

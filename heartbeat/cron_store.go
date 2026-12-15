@@ -207,9 +207,10 @@ func ApplyReminderUpdate(job *CronJob, update ReminderUpdate, now time.Time) err
 
 // CronStore persists cron jobs to a JSON file.
 type CronStore struct {
-	mu   sync.RWMutex
-	path string
-	jobs map[string]*CronJob // key: job ID
+	mu        sync.RWMutex
+	pendingMu sync.Mutex
+	path      string
+	jobs      map[string]*CronJob // key: job ID
 }
 
 func NewCronStore(dataDir string) (*CronStore, error) {
@@ -264,6 +265,51 @@ func (s *CronStore) Update(job *CronJob) error {
 	defer s.mu.Unlock()
 	s.jobs[job.ID] = job
 	return s.save()
+}
+
+// DisableByChannel atomically disables every scheduled action bound to a
+// Discord target. RunOnce is cleared as well so an already queued manual run
+// cannot revive work after the target disappears.
+func (s *CronStore) DisableByChannel(channelID string) ([]string, error) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	previous := make(map[string]CronJob)
+	var disabled []string
+	for id, job := range s.jobs {
+		if job == nil || strings.TrimSpace(job.ChannelID) != channelID || (!job.Enabled && !job.RunOnce) {
+			continue
+		}
+		previous[id] = *job
+		job.Enabled = false
+		job.RunOnce = false
+		disabled = append(disabled, id)
+	}
+	if len(disabled) == 0 {
+		return nil, nil
+	}
+	if err := s.save(); err != nil {
+		for id, job := range previous {
+			restored := job
+			s.jobs[id] = &restored
+		}
+		return disabled, err
+	}
+	return disabled, nil
+}
+
+// DeactivateChannel serializes pending-action ingestion with persisted job
+// disablement so a queued create/update cannot race the target lifecycle event.
+func (s *CronStore) DeactivateChannel(channelID string) ([]string, int, error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	disabled, err := s.DisableByChannel(channelID)
+	pending, pendingErr := s.discardPendingByChannelLocked(channelID)
+	return disabled, pending, errors.Join(err, pendingErr)
 }
 
 func (s *CronStore) updateReminder(req ReminderUpdateRequest, now time.Time) (*CronJob, error) {
@@ -394,9 +440,102 @@ type PendingJob struct {
 	UseAgent      bool   `json:"use_agent,omitempty"`
 }
 
+// DiscardPendingByChannel removes control-plane actions that could create or
+// re-enable work after a Discord target disappears.
+func (s *CronStore) DiscardPendingByChannel(channelID string) (int, error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.discardPendingByChannelLocked(channelID)
+}
+
+func (s *CronStore) discardPendingByChannelLocked(channelID string) (int, error) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return 0, nil
+	}
+	dir := filepath.Join(filepath.Dir(s.path), "pending")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return removed, err
+		}
+		var action PendingAction
+		if err := json.Unmarshal(data, &action); err != nil {
+			continue
+		}
+		targetID := strings.TrimSpace(action.ChannelID)
+		if action.Job != nil && strings.TrimSpace(action.Job.ChannelID) != "" {
+			targetID = strings.TrimSpace(action.Job.ChannelID)
+		}
+		if targetID != channelID {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
+}
+
+// PendingTargetIDs returns Discord targets referenced by queued control-plane
+// actions. The lifecycle coordinator uses this before ingestion can create work.
+func (s *CronStore) PendingTargetIDs() ([]string, error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	dir := filepath.Join(filepath.Dir(s.path), "pending")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var action PendingAction
+		if err := json.Unmarshal(data, &action); err != nil {
+			continue
+		}
+		targetID := strings.TrimSpace(action.ChannelID)
+		if action.Job != nil && strings.TrimSpace(action.Job.ChannelID) != "" {
+			targetID = strings.TrimSpace(action.Job.ChannelID)
+		}
+		if targetID != "" {
+			seen[targetID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for targetID := range seen {
+		out = append(out, targetID)
+	}
+	return out, nil
+}
+
 // IngestPending scans the pending directory, processes actions, and removes files.
 // Returns job IDs whose next_run must be recalculated by CronTask.
 func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*CronJob, error)) []string {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
 	dir := filepath.Join(filepath.Dir(s.path), "pending")
 	entries, err := os.ReadDir(dir)
 	if err != nil {

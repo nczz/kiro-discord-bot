@@ -62,6 +62,58 @@ func Upsert(dataDir string, entry Entry) error {
 	return nil
 }
 
+// RemoveTargets deletes metadata for targets that Discord has confirmed no
+// longer exist.
+func RemoveTargets(dataDir string, targetIDs []string) error {
+	if len(targetIDs) == 0 {
+		return nil
+	}
+	remove := make(map[string]struct{}, len(targetIDs))
+	for _, id := range targetIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			remove[id] = struct{}{}
+		}
+	}
+	if len(remove) == 0 {
+		return nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = "./data"
+	}
+	entries, err := Read(dataDir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for id := range remove {
+		if _, ok := entries[id]; ok {
+			delete(entries, id)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	raw, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := Path(dataDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+		return fmt.Errorf("write channel metadata: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("replace channel metadata: %w", err)
+	}
+	return nil
+}
+
 func ReplaceGuildChannels(dataDir, guildID string, channels []Entry) error {
 	guildID = strings.TrimSpace(guildID)
 	if guildID == "" {

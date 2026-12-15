@@ -39,6 +39,7 @@ type MonitorDeps interface {
 	StartTempAgent(name, cwd, model, channelID string) (*acp.Agent, error)
 	StopTempAgent(agent *acp.Agent)
 	ChannelInitialized(channelID string) bool
+	TargetAvailable(channelID string) bool
 	UsageLimitRejection(guildID, userID string) (message string, rejected bool)
 	ChannelCWD(channelID string) string
 	EvaluateMonitor(ctx context.Context, agent *acp.Agent, job *MonitorJob, prompt string) (MonitorResult, error)
@@ -50,14 +51,16 @@ type MonitorDeps interface {
 
 // MonitorTask checks and executes background monitor jobs.
 type MonitorTask struct {
-	store    *MonitorStore
-	deps     MonitorDeps
-	dataDir  string
-	location *time.Location
-	parser   cron.Parser
-	running  sync.Map
-	guildID  string
-	timeout  time.Duration
+	store      *MonitorStore
+	deps       MonitorDeps
+	dataDir    string
+	location   *time.Location
+	parser     cron.Parser
+	running    sync.Map
+	cancels    sync.Map // job ID → context.CancelFunc
+	mutationMu sync.Mutex
+	guildID    string
+	timeout    time.Duration
 }
 
 func NewMonitorTask(store *MonitorStore, deps MonitorDeps, dataDir string, tz string, guildID string, timeoutMin int) *MonitorTask {
@@ -92,20 +95,23 @@ func (m *MonitorTask) Run() error {
 		}
 	}
 	now := time.Now().In(m.location)
-	for _, job := range m.store.All() {
-		if !job.Enabled && !job.RunOnce {
-			continue
-		}
-		if m.guildID != "" && job.GuildID != m.guildID {
+	for _, candidate := range m.store.All() {
+		m.mutationMu.Lock()
+		job, ok := m.store.Get(candidate.ID)
+		if !ok || (!job.Enabled && !job.RunOnce) || (m.guildID != "" && job.GuildID != m.guildID) {
+			m.mutationMu.Unlock()
 			continue
 		}
 		if _, loaded := m.running.LoadOrStore(job.ID, true); loaded {
+			m.mutationMu.Unlock()
 			continue
 		}
 		if !m.isDue(job, now) {
 			m.running.Delete(job.ID)
+			m.mutationMu.Unlock()
 			continue
 		}
+		m.mutationMu.Unlock()
 		go m.execute(job, now)
 	}
 	return nil
@@ -113,15 +119,37 @@ func (m *MonitorTask) Run() error {
 
 // RunNow triggers immediate background evaluation by ID. It does not force visible output.
 func (m *MonitorTask) RunNow(jobID string) {
+	m.mutationMu.Lock()
 	job, ok := m.store.Get(jobID)
 	if !ok {
+		m.mutationMu.Unlock()
 		return
 	}
 	if _, loaded := m.running.LoadOrStore(job.ID, true); loaded {
+		m.mutationMu.Unlock()
 		log.Printf("[monitor] run-now ignored job %s (%s): already running", job.ID, job.Name)
 		return
 	}
+	m.mutationMu.Unlock()
 	go m.execute(job, time.Now().In(m.location))
+}
+
+// DisableTarget disables future checks for a Discord target and cancels any
+// evaluation that has already started.
+func (m *MonitorTask) DisableTarget(channelID string) (int, error) {
+	if m == nil || m.store == nil {
+		return 0, nil
+	}
+	m.mutationMu.Lock()
+	defer m.mutationMu.Unlock()
+	disabled, pending, err := m.store.DeactivateChannel(channelID)
+	jobs := m.store.ListByChannel(channelID)
+	for _, job := range jobs {
+		if cancel, ok := m.cancels.Load(job.ID); ok {
+			cancel.(context.CancelFunc)()
+		}
+	}
+	return len(disabled) + pending, err
 }
 
 func (m *MonitorTask) isDue(job *MonitorJob, now time.Time) bool {
@@ -164,6 +192,25 @@ func (m *MonitorTask) computeNext(schedule string, afterStr string) (time.Time, 
 
 func (m *MonitorTask) execute(job *MonitorJob, now time.Time) {
 	defer m.running.Delete(job.ID)
+	m.mutationMu.Lock()
+	if current, ok := m.store.Get(job.ID); ok {
+		if !current.Enabled && !current.RunOnce {
+			m.mutationMu.Unlock()
+			return
+		}
+		job = current
+	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	m.cancels.Store(job.ID, cancelRun)
+	m.mutationMu.Unlock()
+	defer func() {
+		cancelRun()
+		m.cancels.Delete(job.ID)
+	}()
+	if !m.deps.TargetAvailable(job.ChannelID) {
+		return
+	}
+
 	manual := job.RunOnce
 	start := time.Now()
 
@@ -188,6 +235,9 @@ func (m *MonitorTask) execute(job *MonitorJob, now time.Time) {
 		m.finishJob(job, now, manual)
 		return
 	}
+	if runCtx.Err() != nil {
+		return
+	}
 
 	history := m.loadHistory(job.ID, job.HistoryLimit)
 	prompt := m.buildPrompt(job, history)
@@ -206,11 +256,15 @@ func (m *MonitorTask) execute(job *MonitorJob, now time.Time) {
 	}
 	defer m.deps.StopTempAgent(agent)
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	ctx, cancel := context.WithTimeout(runCtx, m.timeout)
 	defer cancel()
 
 	result, err := m.deps.EvaluateMonitor(ctx, agent, job, prompt)
 	duration := int(time.Since(start).Seconds())
+	if errors.Is(err, context.Canceled) && runCtx.Err() != nil {
+		return
+	}
+
 	if err != nil {
 		log.Printf("[monitor] evaluate job %s failed: %v", job.ID, err)
 		result = MonitorResult{Reason: m.userFacingError(err), InternalSummary: m.userFacingError(err)}
@@ -284,9 +338,14 @@ func (m *MonitorTask) timeoutMinutes() int {
 }
 
 func (m *MonitorTask) finishJob(job *MonitorJob, after time.Time, clearRunOnce bool) {
+	m.mutationMu.Lock()
+	defer m.mutationMu.Unlock()
 	current, ok := m.store.Get(job.ID)
 	if !ok {
 		log.Printf("[monitor] skip finish for deleted job %s (%s)", job.ID, job.Name)
+		return
+	}
+	if !current.Enabled && !current.RunOnce {
 		return
 	}
 	if job.LastCheckAt != "" {

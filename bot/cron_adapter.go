@@ -30,6 +30,9 @@ func (a *cronAdapter) StartTempAgent(name, cwd, model, channelID string) (*acp.A
 func (a *cronAdapter) StopTempAgent(agent *acp.Agent) {
 	a.bot.manager.StopTempAgent(agent)
 }
+func (a *cronAdapter) TargetAvailable(channelID string) bool {
+	return a.bot.dynamicDiscordTargetAvailable(channelID)
+}
 
 func (a *cronAdapter) ChannelInitialized(channelID string) bool {
 	return a.bot.manager.ChannelInitialized(channelID)

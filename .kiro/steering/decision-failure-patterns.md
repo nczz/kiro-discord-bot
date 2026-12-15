@@ -981,6 +981,37 @@ Regression expectation:
 - Process-restart reconciliation terminalizes persisted progress without invoking an agent or replaying a prompt.
 - The recovery journal contains no prompt, attachment, CWD, token, or tool payload and is removed when no accepted jobs remain.
 
+### Deleted Discord Target Continues Dynamic Work
+
+Symptoms:
+
+- Cron, reminder, or monitor history records a zero-duration Discord `Unknown Channel` or `Missing Access` failure on every scheduled run.
+- A target deleted while the runtime was offline remains enabled after the next startup.
+- Queued egress, A2A ingress, or a WebShare host remains active for a target that can no longer receive Discord output.
+
+Root cause pattern:
+
+- Discord target lifecycle was handled only at the delivery call site. Persisted scheduler, policy, delegated-session, and egress owners were never told that the target disappeared.
+- Retrying the same persisted job cannot recover a deleted Discord snowflake and can repeatedly allocate an agent before delivery fails.
+
+Fix pattern:
+
+- `bot` owns the Discord `ChannelDelete` and `ThreadDelete` event boundary and coordinates target deactivation across package owners.
+- `heartbeat` atomically disables target-bound cron and monitor records, clears queued manual runs, cancels in-flight evaluations, and prevents a stale completion from overwriting the disabled state.
+- `channel.Manager` stops target and child-thread runtimes, removes deleted target sessions and mode state, and disables target-bound A2A policy while preserving policy history.
+- Safe egress discards target-bound pending actions, WebShare sessions are revoked, and target metadata and in-memory caches are removed.
+- Gateway Ready reconciles every currently dynamic or queued target through Discord REST, and each scheduled execution repeats the availability check before allocating an agent. Only definitive `403`/`404` or Discord missing/unknown target errors trigger fail-closed deactivation; transient Discord failures remain retryable.
+
+Rejected shortcuts:
+
+- Disabling one observed cron ID fixes one symptom but leaves other automation owners and offline deletion gaps unchanged.
+- Treating every execution error as target deletion would disable valid work during transient Discord or network failures.
+- Deleting all historical audit, usage, or policy rows would remove evidence without improving runtime safety.
+
+Regression expectation:
+
+- Tests must cover online thread/channel deletion, offline deletion reconciled at Ready, cancellation of active scheduled work, stale completion not reviving disabled jobs, parent-channel cleanup of child thread state, queued egress removal, and A2A policy deactivation.
+
 ## Architecture Decision Checklist
 
 Before implementing a structural change, answer:

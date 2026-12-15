@@ -73,3 +73,5 @@ Create、update、delete 都會先寫成 pending action，再由 bot maintenance
 ## 維運原則
 
 Cron job 與 monitor 都能在沒有人即時觸發時啟動未來 agent work。請綁定明確 channel owner、定期檢查 `/cron-list` 與 `/monitor-list`，並在只應讀資料的 channel 停用可寫 scheduler MCP tools。
+
+Discord 刪除目標 channel 或 thread 時，bot 會停用綁定該目標的 cron job、reminder、monitor 與 A2A policy，取消執行中的排程評估、丟棄 queued scheduler actions 與 egress，並撤銷 active WebShare session。Gateway Ready 後也會執行相同 reconciliation；每次排程執行在配置 agent 前還會檢查目標可用性，因此 bot 離線或啟動期間發生的刪除不會留下仍在運作的 automation。即使之後恢復存取，這些動作仍保持停用；operator 必須先檢視，再手動重新啟用。

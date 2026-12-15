@@ -42,6 +42,7 @@ type fakeCronDeps struct {
 	usageLimitMessage    string
 	usageLimitUser       string
 	rejectEmptyOwner     bool
+	targetUnavailable    bool
 }
 
 func (f *fakeCronDeps) StartTempAgent(_, cwd, _, _ string) (*acp.Agent, error) {
@@ -50,7 +51,8 @@ func (f *fakeCronDeps) StartTempAgent(_, cwd, _, _ string) (*acp.Agent, error) {
 	return &acp.Agent{}, nil
 }
 
-func (f *fakeCronDeps) StopTempAgent(*acp.Agent) {}
+func (f *fakeCronDeps) StopTempAgent(*acp.Agent)    {}
+func (f *fakeCronDeps) TargetAvailable(string) bool { return !f.targetUnavailable }
 
 func (f *fakeCronDeps) ChannelInitialized(string) bool {
 	return !f.uninitialized

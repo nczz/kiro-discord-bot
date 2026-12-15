@@ -32,6 +32,9 @@ func (a *monitorAdapter) StartTempAgent(name, cwd, model, channelID string) (*ac
 func (a *monitorAdapter) StopTempAgent(agent *acp.Agent) {
 	a.bot.manager.StopTempAgent(agent)
 }
+func (a *monitorAdapter) TargetAvailable(channelID string) bool {
+	return a.bot.dynamicDiscordTargetAvailable(channelID)
+}
 
 func (a *monitorAdapter) ChannelInitialized(channelID string) bool {
 	return a.bot.manager.ChannelInitialized(channelID)

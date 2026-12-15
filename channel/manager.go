@@ -1091,6 +1091,128 @@ func (m *Manager) stopChannel(channelID string) {
 	delete(m.conversationLeases, channelID)
 }
 
+// DeleteDiscordTarget stops all runtime work owned by a deleted Discord target
+// and removes target-scoped session and mode state. A deleted parent channel
+// also owns its persisted and live thread runtimes.
+func (m *Manager) DeleteDiscordTarget(targetID, parentChannelID string) []string {
+	return m.deactivateDiscordTarget(targetID, parentChannelID, true)
+}
+
+// StopDiscordTarget stops target-owned runtime work while retaining persistent
+// session and mode state. It is used when Discord access is lost but deletion
+// has not been confirmed.
+func (m *Manager) StopDiscordTarget(targetID, parentChannelID string) []string {
+	return m.deactivateDiscordTarget(targetID, parentChannelID, false)
+}
+
+func (m *Manager) deactivateDiscordTarget(targetID, parentChannelID string, removePersistent bool) []string {
+	if m == nil || strings.TrimSpace(targetID) == "" {
+		return nil
+	}
+	targetID = strings.TrimSpace(targetID)
+	parentChannelID = strings.TrimSpace(parentChannelID)
+	targets := map[string]struct{}{targetID: {}}
+	if parentChannelID == "" {
+		for _, session := range m.ListStoredSessions() {
+			if strings.TrimSpace(session.ParentChannelID) == targetID {
+				targets[strings.TrimSpace(session.TargetID)] = struct{}{}
+			}
+		}
+	}
+
+	workers := make(map[*Worker]struct{})
+	agents := make(map[*acp.Agent]struct{})
+	m.mu.Lock()
+	if parentChannelID == "" {
+		if worker := m.workers[targetID]; worker != nil {
+			workers[worker] = struct{}{}
+		}
+		if agent := m.agents[targetID]; agent != nil {
+			agents[agent] = struct{}{}
+		}
+		delete(m.workers, targetID)
+		delete(m.agents, targetID)
+		for threadID, entry := range m.threadAgents {
+			if entry == nil || strings.TrimSpace(entry.parentChannelID) != targetID {
+				continue
+			}
+			targets[threadID] = struct{}{}
+			if entry.worker != nil {
+				workers[entry.worker] = struct{}{}
+			}
+			if entry.agent != nil {
+				agents[entry.agent] = struct{}{}
+			}
+			delete(m.threadAgents, threadID)
+		}
+		if removePersistent {
+			delete(m.threadMode, targetID)
+			delete(m.webhookListen, targetID)
+		}
+	} else if entry := m.threadAgents[targetID]; entry != nil {
+		if entry.worker != nil {
+			workers[entry.worker] = struct{}{}
+		}
+		if entry.agent != nil {
+			agents[entry.agent] = struct{}{}
+		}
+		delete(m.threadAgents, targetID)
+	}
+	for id := range targets {
+		delete(m.channelLastActivity, id)
+		delete(m.conversationLeases, id)
+	}
+	if removePersistent {
+		for id := range targets {
+			delete(m.paused, id)
+			delete(m.threadListen, id)
+			delete(m.outputMode, id)
+			delete(m.flashMemory, id)
+		}
+	}
+	if removePersistent {
+		if err := m.saveListenModesLocked(); err != nil {
+			log.Printf("[manager] remove deleted target listen modes target=%s: %v", targetID, err)
+		}
+		if err := m.saveThreadModesLocked(); err != nil {
+			log.Printf("[manager] remove deleted target thread modes target=%s: %v", targetID, err)
+		}
+		if err := m.saveWebhookListenLocked(); err != nil {
+			log.Printf("[manager] remove deleted target webhook mode target=%s: %v", targetID, err)
+		}
+	}
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), interruptGrace)
+	for worker := range workers {
+		worker.Shutdown(ctx)
+	}
+	cancel()
+	for agent := range agents {
+		agent.Stop()
+	}
+
+	if removePersistent && m.store != nil {
+		for id := range targets {
+			key := m.sessionKey(sessionTargetThread, id)
+			if id == targetID && parentChannelID == "" {
+				key = m.sessionKey(sessionTargetChannel, id)
+			}
+			if key != "" {
+				if err := m.store.Delete(key); err != nil {
+					log.Printf("[manager] delete Discord target session target=%s: %v", id, err)
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(targets))
+	for id := range targets {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // StopAll stops accepting work, terminalizes accepted jobs, then stops agents
 // and closes manager-owned stores. Discord and audit stay available until this
 // method returns.
@@ -3244,6 +3366,23 @@ func (m *Manager) A2ADiscoverablePolicies(ctx context.Context) ([]a2a.ChannelA2A
 		}
 	}
 	return m.a2aPolicies.ListDiscoverable(ctx)
+}
+
+// A2AEnabledPolicies returns policies that can still initiate dynamic work.
+func (m *Manager) A2AEnabledPolicies(ctx context.Context) ([]a2a.ChannelA2APolicy, error) {
+	if m == nil || m.a2aPolicies == nil {
+		return nil, nil
+	}
+	return m.a2aPolicies.ListEnabled(ctx)
+}
+
+// DisableA2ATarget stops future A2A work for a Discord channel without
+// deleting its policy history.
+func (m *Manager) DisableA2ATarget(ctx context.Context, channelID string) (bool, error) {
+	if m == nil || m.a2aPolicies == nil || strings.TrimSpace(channelID) == "" || strings.TrimSpace(m.guildID) == "" {
+		return false, nil
+	}
+	return m.a2aPolicies.DisableChannel(ctx, m.guildID, channelID, "system:discord-target-unavailable")
 }
 
 func (m *Manager) A2AKnownRuntimePolicies(ctx context.Context) ([]a2a.ChannelA2APolicy, error) {

@@ -73,3 +73,5 @@ During a silent monitor check, bot-tools write actions are disabled. The agent c
 ## Operating practice
 
 Cron jobs and monitors can trigger future agent work without a person present. Keep them tied to a channel owner, review `/cron-list` and `/monitor-list` regularly, and disable write-capable scheduler MCP tools in channels that should only read data.
+
+When Discord deletes a target channel or thread, the bot disables cron jobs, reminders, monitors, and A2A policy bound to that target; cancels active scheduled evaluation; discards queued scheduler actions and egress; and revokes active WebShare sessions. The same reconciliation runs after Gateway Ready, and every scheduled execution checks target availability before allocating an agent, so a deletion that happened while the bot was offline or during startup does not leave automation running. These actions stay disabled if access is later restored and must be reviewed before an operator enables them again.

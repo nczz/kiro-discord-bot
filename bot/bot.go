@@ -315,6 +315,7 @@ func NewFromConfig(cfg BotConfig) (*Bot, error) {
 	b.hb = hb
 	ds.AddHandler(b.handleMessage)
 	ds.AddHandler(b.handleInteraction)
+	ds.AddHandler(b.handleChannelDelete)
 	ds.AddHandler(b.handleThreadCreate)
 	ds.AddHandler(b.handleThreadUpdate)
 	ds.AddHandler(b.handleThreadDelete)
@@ -338,6 +339,7 @@ func (b *Bot) Start() error {
 		b.manager.SetBotID(r.User.ID)
 		for _, guildID := range b.peerDiscoveryGuildIDs(r) {
 			b.syncGuildChannelMetadata(ds, guildID)
+			b.reconcileDynamicDiscordTargets(ds, guildID)
 		}
 		b.discoverBotPeers(ds, r)
 		_ = ds.UpdateGameStatus(0, "ACP agent "+b.version)

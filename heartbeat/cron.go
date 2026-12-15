@@ -34,6 +34,7 @@ type CronDeps interface {
 	StartTempAgent(name, cwd, model, channelID string) (*acp.Agent, error)
 	StopTempAgent(agent *acp.Agent)
 	ChannelInitialized(channelID string) bool
+	TargetAvailable(channelID string) bool
 	UsageLimitRejection(guildID, userID string) (message string, rejected bool)
 	ChannelCWD(channelID string) string
 	AskAgentInThread(ctx context.Context, agent *acp.Agent, job *CronJob, threadName, prompt string) (response string, usedThreadID string, responseSent bool, err error)
@@ -51,6 +52,7 @@ type CronTask struct {
 	location   *time.Location
 	parser     cron.Parser
 	running    sync.Map // job ID → bool
+	cancels    sync.Map // job ID → context.CancelFunc
 	mutationMu sync.Mutex
 	guildID    string
 	timeout    time.Duration
@@ -132,6 +134,24 @@ func (c *CronTask) RunNow(jobID string) {
 	go c.execute(job, time.Now().In(c.location))
 }
 
+// DisableTarget disables future work for a Discord target and cancels any
+// execution that has already started.
+func (c *CronTask) DisableTarget(channelID string) (int, error) {
+	if c == nil || c.store == nil {
+		return 0, nil
+	}
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	disabled, pending, err := c.store.DeactivateChannel(channelID)
+	jobs := c.store.ListByChannel(channelID)
+	for _, job := range jobs {
+		if cancel, ok := c.cancels.Load(job.ID); ok {
+			cancel.(context.CancelFunc)()
+		}
+	}
+	return len(disabled) + pending, err
+}
+
 // UpdateReminder updates a pending one-time reminder without racing execution.
 func (c *CronTask) UpdateReminder(req ReminderUpdateRequest) (*CronJob, error) {
 	c.mutationMu.Lock()
@@ -180,9 +200,30 @@ func (c *CronTask) computeNext(schedule string, afterStr string) (time.Time, err
 
 func (c *CronTask) execute(job *CronJob, now time.Time) {
 	defer c.running.Delete(job.ID)
+	c.mutationMu.Lock()
+	if current, ok := c.store.Get(job.ID); ok {
+		if !current.Enabled && !current.RunOnce {
+			c.mutationMu.Unlock()
+			return
+		}
+		job = current
+	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	c.cancels.Store(job.ID, cancelRun)
+	c.mutationMu.Unlock()
+	defer func() {
+		cancelRun()
+		c.cancels.Delete(job.ID)
+	}()
+	if !c.deps.TargetAvailable(job.ChannelID) {
+		return
+	}
 
 	// Simple notify mode (no agent)
 	if job.OneShot && !job.UseAgent {
+		if runCtx.Err() != nil {
+			return
+		}
 		mention := ""
 		if job.MentionID != "" {
 			mention = fmt.Sprintf("<@%s> ", job.MentionID)
@@ -215,6 +256,9 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 			job.RunOnce = false
 		}
 		c.finishJob(job, now)
+		return
+	}
+	if runCtx.Err() != nil {
 		return
 	}
 
@@ -260,8 +304,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	}
 	defer c.deps.StopTempAgent(agent)
 
-	// Ask
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(runCtx, c.timeout)
 	defer cancel()
 
 	threadName := "⏰ " + job.Name
@@ -269,10 +312,14 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	duration := int(time.Since(start).Seconds())
 	status := "ok"
 
-	// Persist thread ID for reuse on next run
+	// Carry the thread ID into the serialized finish step. Persisting here can
+	// race target deactivation and revive a disabled job.
 	if usedThreadID != "" && usedThreadID != job.ThreadID {
 		job.ThreadID = usedThreadID
-		_ = c.store.Update(job)
+	}
+
+	if errors.Is(err, context.Canceled) && runCtx.Err() != nil {
+		return
 	}
 
 	if err != nil {
@@ -286,10 +333,6 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	c.saveHistory(job.ID, CronHistory{
 		Timestamp: now.Format(time.RFC3339), Prompt: job.Prompt, Response: response, Status: status, DurationSec: duration,
 	})
-	if job.RunOnce {
-		job.RunOnce = false
-		_ = c.store.Update(job)
-	}
 	c.finishJob(job, now)
 }
 
@@ -334,15 +377,30 @@ func (c *CronTask) buildPrompt(job *CronJob, history []CronHistory) string {
 }
 
 func (c *CronTask) finishJob(job *CronJob, after time.Time) {
-	if job.OneShot {
-		if err := c.store.Remove(job.ID); err != nil {
-			log.Printf("[cron] remove one-shot %s: %v", job.ID, err)
-			return
-		}
-		log.Printf("[cron] one-shot job %s (%s) completed and removed", job.ID, job.Name)
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	current, ok := c.store.Get(job.ID)
+	if !ok {
 		return
 	}
-	c.advanceNextRun(job, after)
+	if !current.Enabled && !current.RunOnce {
+		return
+	}
+	if current.OneShot {
+		if err := c.store.Remove(current.ID); err != nil {
+			log.Printf("[cron] remove one-shot %s: %v", current.ID, err)
+			return
+		}
+		log.Printf("[cron] one-shot job %s (%s) completed and removed", current.ID, current.Name)
+		return
+	}
+	if job.ThreadID != "" {
+		current.ThreadID = job.ThreadID
+	}
+	if job.RunOnce && current.RunOnce {
+		current.RunOnce = false
+	}
+	c.advanceNextRun(current, after)
 }
 
 func (c *CronTask) advanceNextRun(job *CronJob, after time.Time) {

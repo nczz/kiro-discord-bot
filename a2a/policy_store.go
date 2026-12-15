@@ -374,6 +374,57 @@ func (s *SQLitePolicyStore) GetEnabledByChannelRef(ctx context.Context, channelR
 	return s.Get(ctx, guildID, channelID)
 }
 
+// DisableChannel revokes A2A ingress, discovery, and automatic delegation for
+// a Discord channel while preserving the policy as operator-visible history.
+func (s *SQLitePolicyStore) DisableChannel(ctx context.Context, guildID, channelID, updatedBy string) (bool, error) {
+	guildID = strings.TrimSpace(guildID)
+	channelID = strings.TrimSpace(channelID)
+	updatedBy = strings.TrimSpace(updatedBy)
+	if guildID == "" || channelID == "" || updatedBy == "" {
+		return false, fmt.Errorf("guild_id, channel_id, and updated_by are required")
+	}
+	now := time.Now().UTC().Format(sqliteTimeFormat)
+	res, err := s.db.ExecContext(ctx, `UPDATE channel_a2a_policy SET enabled=0, discoverable=0, auto_delegate_enabled=0, updated_at=?, updated_by=? WHERE guild_id=? AND channel_id=? AND (enabled=1 OR discoverable=1 OR auto_delegate_enabled=1)`, now, updatedBy, guildID, channelID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	return affected > 0, err
+}
+
+// ListEnabled returns every policy that can currently admit or delegate work.
+func (s *SQLitePolicyStore) ListEnabled(ctx context.Context) ([]ChannelA2APolicy, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT guild_id, channel_id FROM channel_a2a_policy WHERE enabled=1 ORDER BY guild_id, channel_id`)
+	if err != nil {
+		return nil, err
+	}
+	var keys [][2]string
+	for rows.Next() {
+		var key [2]string
+		if err := rows.Scan(&key[0], &key[1]); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	policies := make([]ChannelA2APolicy, 0, len(keys))
+	for _, key := range keys {
+		policy, err := s.Get(ctx, key[0], key[1])
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, policy)
+	}
+	return policies, nil
+}
+
 func (s *SQLitePolicyStore) ListDiscoverable(ctx context.Context) ([]ChannelA2APolicy, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT guild_id, channel_id FROM channel_a2a_policy WHERE enabled=1 AND discoverable=1 AND runtime_agent_id IS NOT NULL AND runtime_agent_id <> '' ORDER BY runtime_agent_id`)
 	if err != nil {
