@@ -270,10 +270,11 @@ func (b *Bot) captureThreadListenMode(ds *discordgo.Session, threadID, parentCha
 		selfID = ds.State.User.ID
 	}
 	mentionOnly := b.manager.ThreadMentionOnly(threadID, parentChannelID)
+	reason := "thread_inherit"
 	if selfID != "" {
-		mentionOnly, _ = b.requiresHumanMention(ds, threadID, parentChannelID, selfID)
+		mentionOnly, reason = b.requiresHumanMention(ds, parentChannelID, "", selfID)
 	}
-	b.manager.CaptureThreadListenMode(threadID, mentionOnly)
+	b.manager.CaptureGatewayThreadListenMode(threadID, parentChannelID, mentionOnly, reason)
 }
 
 func (b *Bot) statusWithRuntime(s string) string {
@@ -962,7 +963,7 @@ func (b *Bot) enqueueChannelPrompt(ds *discordgo.Session, m *discordgo.MessageCr
 			return b.revokedPeerMentionRefsForTarget(ds, m.ChannelID, selfID)
 		},
 	}
-	job.ThreadMentionOnly, _ = b.requiresHumanMention(ds, m.ChannelID, "", selfID)
+	job.ThreadMentionOnly, job.ThreadListenReason = b.requiresHumanMention(ds, m.ChannelID, "", selfID)
 	if err := b.manager.Enqueue(ds, job); err != nil {
 		_, _ = sendDiscordText(ds, m.ChannelID, commandError(err), nil)
 		return

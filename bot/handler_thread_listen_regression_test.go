@@ -38,6 +38,35 @@ func TestHandleThreadCreateCapturesParentListenMode(t *testing.T) {
 	}
 }
 
+func TestHandleThreadCreateUsesParentPermissionsForMultiBotMode(t *testing.T) {
+	manager := channel.NewManager(channel.ManagerConfig{DataDir: t.TempDir()})
+	b := &Bot{
+		manager: manager,
+		peers:   parseBotPeers("SelfBot:bot-1,PeerBot:bot-2"),
+	}
+	ds := testPeerPermissionSession(t, []*discordgo.PermissionOverwrite{{
+		ID:   "guild-1",
+		Type: discordgo.PermissionOverwriteTypeRole,
+		Deny: discordgo.PermissionViewChannel,
+	}})
+	thread := &discordgo.Channel{
+		ID:       "parent-denied-peer-thread",
+		GuildID:  "guild-1",
+		ParentID: "channel-1",
+		Type:     discordgo.ChannelTypeGuildPublicThread,
+	}
+	if err := ds.State.ChannelAdd(thread); err != nil {
+		t.Fatalf("ChannelAdd: %v", err)
+	}
+
+	b.handleThreadCreate(ds, &discordgo.ThreadCreate{Channel: thread})
+
+	mode, ok := manager.ThreadListenSnapshot(thread.ID)
+	if !ok || mode != "full" {
+		t.Fatalf("thread snapshot = (%q, %v), want (full, true)", mode, ok)
+	}
+}
+
 func TestResolveThreadParentUsesDiscordStateBeforeREST(t *testing.T) {
 	ds := testPeerPermissionSession(t, nil)
 	threadID := "state-thread-parent-resolution"

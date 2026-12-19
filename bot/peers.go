@@ -4,18 +4,11 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/nczz/kiro-discord-bot/internal/discordmention"
+	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 )
-
-const peerPermissionCacheTTL = 30 * time.Second
-
-type peerPermissionCacheEntry struct {
-	canRespond bool
-	expiresAt  time.Time
-}
 
 type BotPeer struct {
 	Name    string
@@ -228,7 +221,7 @@ func (b *Bot) channelMultiBotTrigger(ds *discordgo.Session, targetID, selfID str
 			continue
 		}
 		presence, present := b.peerExplicitlyPresentInTarget(ds, p, targetID)
-		if b.peerCanRespondInTarget(ds, p.ID, targetID) {
+		if peerCanRespondInTarget(ds, p.ID, targetID) {
 			if present {
 				return peerPresenceDiagnostic{Peer: p, Presence: presence}, true
 			}
@@ -282,57 +275,23 @@ func (b *Bot) peerExplicitlyPresentInTarget(ds *discordgo.Session, p BotPeer, ta
 	return "", false
 }
 
-func (b *Bot) peerCanRespondInTarget(ds *discordgo.Session, peerID, targetID string) bool {
+func peerCanRespondInTarget(ds *discordgo.Session, peerID, targetID string) bool {
 	if ds == nil || peerID == "" || targetID == "" {
 		return false
 	}
-	key := targetID + ":" + peerID
-	now := time.Now()
-	if b != nil {
-		b.peerPermMu.Lock()
-		if entry, ok := b.peerPermCache[key]; ok && now.Before(entry.expiresAt) {
-			b.peerPermMu.Unlock()
-			return entry.canRespond
-		}
-		b.peerPermMu.Unlock()
-	}
-	canRespond := peerCanRespondInTargetFresh(ds, peerID, targetID)
-	if b != nil {
-		b.peerPermMu.Lock()
-		if b.peerPermCache == nil {
-			b.peerPermCache = make(map[string]peerPermissionCacheEntry)
-		}
-		b.peerPermCache[key] = peerPermissionCacheEntry{canRespond: canRespond, expiresAt: now.Add(peerPermissionCacheTTL)}
-		b.peerPermMu.Unlock()
-	}
-	return canRespond
-}
-
-func peerCanRespondInTargetFresh(ds *discordgo.Session, peerID, targetID string) bool {
-	if ds == nil || peerID == "" || targetID == "" {
-		return false
-	}
-	perms, err := ds.UserChannelPermissions(peerID, targetID)
+	result, err := discordperm.Resolve(ds, peerID, targetID)
 	if err != nil {
 		log.Printf("[peers] channel permission check failed peer=%s channel=%s: %v", peerID, targetID, err)
 		return false
 	}
-	required := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages)
-	if ch, err := ds.State.Channel(targetID); err == nil && ch != nil && ch.IsThread() {
-		required = int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessagesInThreads)
-	}
-	if perms&required == required {
-		return true
-	}
-	channelThreadReply := int64(discordgo.PermissionViewChannel | discordgo.PermissionCreatePublicThreads | discordgo.PermissionSendMessagesInThreads)
-	return perms&channelThreadReply == channelThreadReply
+	return result.CanRespond()
 }
 
 func (b *Bot) slashCommandAllowedInTarget(ds *discordgo.Session, targetID string) bool {
 	if ds == nil || ds.State == nil || ds.State.User == nil {
 		return true
 	}
-	return b.peerCanRespondInTarget(ds, ds.State.User.ID, targetID)
+	return peerCanRespondInTarget(ds, ds.State.User.ID, targetID)
 }
 
 func (b *Bot) mentionsOtherPeer(content, selfID string) bool {
@@ -555,7 +514,7 @@ func (b *Bot) revokedPeerMentionRefsForTarget(ds *discordgo.Session, targetID, s
 
 func (b *Bot) peerAllowedInTarget(ds *discordgo.Session, targetID string, peer BotPeer) bool {
 	if peer.ID != "" {
-		return peerCanRespondInTargetFresh(ds, peer.ID, targetID)
+		return peerCanRespondInTarget(ds, peer.ID, targetID)
 	}
 	_, allowed := b.peerExplicitlyPresentInTarget(ds, peer, targetID)
 	return allowed

@@ -6,6 +6,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/nczz/kiro-discord-bot/audit"
+	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 )
 
 func (b *Bot) recordBotAuditEvent(evt audit.BotEvent) {
@@ -174,13 +175,7 @@ func (b *Bot) userCanManageAuditTarget(ds *discordgo.Session, userID, targetID s
 	if ds == nil {
 		return false
 	}
-	if b.userCanManageTarget(ds, userID, targetID) {
-		return true
-	}
-	if parent := stateThreadParent(ds, targetID); parent != "" {
-		return b.userCanManageTarget(ds, userID, parent)
-	}
-	return false
+	return b.userCanManageTarget(ds, userID, targetID)
 }
 
 func (b *Bot) userCanManageUsageGuild(ds *discordgo.Session, userID, targetID string) bool {
@@ -193,12 +188,12 @@ func (b *Bot) userCanManageUsageGuild(ds *discordgo.Session, userID, targetID st
 	if ds == nil {
 		return false
 	}
-	perms, err := ds.UserChannelPermissions(userID, targetID)
+	result, err := discordperm.Resolve(ds, userID, targetID)
 	if err != nil {
 		return false
 	}
 	allowed := int64(discordgo.PermissionAdministrator | discordgo.PermissionManageGuild)
-	return perms&allowed != 0
+	return result.HasAny(allowed)
 }
 
 func (b *Bot) userCanManageTarget(ds *discordgo.Session, userID, targetID string) bool {
@@ -211,7 +206,7 @@ func (b *Bot) userCanManageTarget(ds *discordgo.Session, userID, targetID string
 	if ds == nil {
 		return false
 	}
-	perms, err := ds.UserChannelPermissions(userID, targetID)
+	result, err := discordperm.Resolve(ds, userID, targetID)
 	if err != nil {
 		return false
 	}
@@ -219,7 +214,7 @@ func (b *Bot) userCanManageTarget(ds *discordgo.Session, userID, targetID string
 		discordgo.PermissionManageChannels |
 		discordgo.PermissionManageMessages |
 		discordgo.PermissionManageThreads)
-	return perms&allowed != 0
+	return result.HasAny(allowed)
 }
 
 func (b *Bot) userCanManageChannelTarget(ds *discordgo.Session, userID, targetID string) bool {
@@ -232,31 +227,14 @@ func (b *Bot) userCanManageChannelTarget(ds *discordgo.Session, userID, targetID
 	if ds == nil {
 		return false
 	}
-	if userHasChannelManagementPermission(ds, userID, targetID) {
-		return true
-	}
-	if parent := stateThreadParent(ds, targetID); parent != "" {
-		return userHasChannelManagementPermission(ds, userID, parent)
-	}
-	return false
+	return userHasChannelManagementPermission(ds, userID, targetID)
 }
 
 func userHasChannelManagementPermission(ds *discordgo.Session, userID, targetID string) bool {
-	perms, err := ds.UserChannelPermissions(userID, targetID)
+	result, err := discordperm.Resolve(ds, userID, targetID)
 	if err != nil {
 		return false
 	}
 	allowed := int64(discordgo.PermissionAdministrator | discordgo.PermissionManageChannels)
-	return perms&allowed != 0
-}
-
-func stateThreadParent(ds *discordgo.Session, targetID string) string {
-	if ds == nil || ds.State == nil || targetID == "" {
-		return ""
-	}
-	ch, err := ds.State.Channel(targetID)
-	if err != nil || ch == nil || !ch.IsThread() {
-		return ""
-	}
-	return ch.ParentID
+	return result.HasAny(allowed)
 }

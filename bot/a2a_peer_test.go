@@ -27,7 +27,11 @@ func TestBotA2APeerDoctorSurface(t *testing.T) {
 	defer m.StopAll()
 	b := &Bot{manager: m}
 	got := b.doctor(ctx, "channel-1", "channel-1")
-	a2aSection := got[strings.Index(got, "**A2A Peers**"):]
+	a2aIndex := strings.Index(got, "**A2A Peers**")
+	if a2aIndex < 0 {
+		t.Fatalf("bot doctor missing A2A peer section:\n%s", got)
+	}
+	a2aSection := got[a2aIndex:]
 	if idx := strings.Index(a2aSection, "\n**MCP"); idx >= 0 {
 		a2aSection = a2aSection[:idx]
 	}

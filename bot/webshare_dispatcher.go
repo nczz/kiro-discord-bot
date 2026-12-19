@@ -20,6 +20,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/nczz/kiro-discord-bot/channel"
 	"github.com/nczz/kiro-discord-bot/internal/discordmention"
+	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 	"github.com/nczz/kiro-discord-bot/internal/secrets"
 	L "github.com/nczz/kiro-discord-bot/locale"
 	"github.com/nczz/kiro-discord-bot/webshare"
@@ -745,11 +746,11 @@ func (b *Bot) requireWebShareWebhookPermission(channelID string) error {
 	if strings.TrimSpace(selfID) == "" {
 		return errors.New("discord bot identity unavailable")
 	}
-	perms, err := b.discord.UserChannelPermissions(selfID, channelID)
+	result, err := discordperm.Resolve(b.discord, selfID, channelID)
 	if err != nil {
 		return webshareWebhookError(fmt.Errorf("check webhook permission: %w", err))
 	}
-	if perms&discordgo.PermissionManageWebhooks == 0 {
+	if !result.HasAny(discordgo.PermissionManageWebhooks) {
 		return errWebShareWebhookPermission
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 	"github.com/nczz/kiro-discord-bot/acp"
 	"github.com/nczz/kiro-discord-bot/audit"
 	"github.com/nczz/kiro-discord-bot/channel"
+	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 	"github.com/nczz/kiro-discord-bot/internal/secrets"
 	"github.com/nczz/kiro-discord-bot/internal/textutil"
 	L "github.com/nczz/kiro-discord-bot/locale"
@@ -744,6 +745,7 @@ func (b *Bot) doctor(ctx context.Context, channelID, targetID string) string {
 
 	sb.WriteString(b.doctorDiscordPermissions(channelID, targetID))
 	sb.WriteString(b.doctorBotPeers(targetID))
+	sb.WriteString(b.doctorThreadListenSnapshot(targetID))
 	sb.WriteString(b.doctorConversationLease(targetID))
 	sb.WriteString(b.manager.A2APeerTrustSummary(ctx))
 
@@ -764,12 +766,7 @@ func (b *Bot) doctorDiscordPermissions(channelID, targetID string) string {
 	}
 	if targetID != "" {
 		sb.WriteString("\n**" + L.Get("doctor.discord.permissions.title") + "**\n")
-		sb.WriteString(b.doctorPermissionSet(L.Get("doctor.discord.permissions.current_target"), selfID, targetID, []permissionCheck{
-			{name: L.Get("doctor.discord.permissions.view_channel"), bit: discordgo.PermissionViewChannel},
-			{name: L.Get("doctor.discord.permissions.send_messages"), bit: discordgo.PermissionSendMessages},
-			{name: L.Get("doctor.discord.permissions.read_history"), bit: discordgo.PermissionReadMessageHistory},
-			{name: L.Get("doctor.discord.permissions.send_in_threads"), bit: discordgo.PermissionSendMessagesInThreads},
-		}))
+		sb.WriteString(b.doctorCurrentTargetPermissionSet(L.Get("doctor.discord.permissions.current_target"), selfID, targetID))
 	}
 	if channelID != "" && channelID != targetID {
 		sb.WriteString(b.doctorPermissionSet(L.Get("doctor.discord.permissions.parent_channel"), selfID, channelID, []permissionCheck{
@@ -786,19 +783,40 @@ func (b *Bot) doctorDiscordPermissions(channelID, targetID string) string {
 	return sb.String()
 }
 
+func (b *Bot) doctorCurrentTargetPermissionSet(label, userID, targetID string) string {
+	result, err := discordperm.Resolve(b.discord, userID, targetID)
+	if err != nil {
+		return L.Getf("doctor.discord.permissions.error", label, targetID, localizedDiscordPermissionError(err)) + "\n"
+	}
+	checks := []permissionCheck{
+		{name: L.Get("doctor.discord.permissions.view_channel"), bit: discordgo.PermissionViewChannel},
+	}
+	if result.Kind == discordperm.TargetPublicThread || result.Kind == discordperm.TargetPrivateThread {
+		checks = append(checks, permissionCheck{name: L.Get("doctor.discord.permissions.send_in_threads"), bit: discordgo.PermissionSendMessagesInThreads})
+	} else {
+		checks = append(checks, permissionCheck{name: L.Get("doctor.discord.permissions.send_messages"), bit: discordgo.PermissionSendMessages})
+	}
+	checks = append(checks, permissionCheck{name: L.Get("doctor.discord.permissions.read_history"), bit: discordgo.PermissionReadMessageHistory})
+	return doctorPermissionResult(label, targetID, result, checks)
+}
+
 type permissionCheck struct {
 	name string
 	bit  int64
 }
 
 func (b *Bot) doctorPermissionSet(label, userID, channelID string, checks []permissionCheck) string {
-	perms, err := b.discord.UserChannelPermissions(userID, channelID)
+	result, err := discordperm.Resolve(b.discord, userID, channelID)
 	if err != nil {
-		return L.Getf("doctor.discord.permissions.error", label, channelID, err.Error()) + "\n"
+		return L.Getf("doctor.discord.permissions.error", label, channelID, localizedDiscordPermissionError(err)) + "\n"
 	}
+	return doctorPermissionResult(label, channelID, result, checks)
+}
+
+func doctorPermissionResult(label, channelID string, result discordperm.Result, checks []permissionCheck) string {
 	var missing []string
 	for _, check := range checks {
-		if perms&check.bit == 0 {
+		if result.Missing(check.bit) != 0 {
 			missing = append(missing, check.name)
 		}
 	}
@@ -806,6 +824,103 @@ func (b *Bot) doctorPermissionSet(label, userID, channelID string, checks []perm
 		return L.Getf("doctor.discord.permissions.missing", label, channelID, strings.Join(missing, ", ")) + "\n"
 	}
 	return L.Getf("doctor.discord.permissions.ok", label, channelID) + "\n"
+}
+
+func localizedDiscordPermissionError(err error) string {
+	if err == nil {
+		return L.Get("doctor.discord.permissions.reason.unknown")
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "discord session unavailable"):
+		return L.Get("doctor.discord.permissions.reason.session_unavailable")
+	case strings.Contains(message, "discord user and target are required"),
+		strings.Contains(message, "target is not a guild channel"):
+		return L.Get("doctor.discord.permissions.reason.invalid_target")
+	case strings.Contains(message, "thread parent is unavailable"),
+		strings.Contains(message, "resolve thread parent"):
+		return L.Get("doctor.discord.permissions.reason.parent_unavailable")
+	case strings.Contains(message, "resolve private thread membership"):
+		return L.Get("doctor.discord.permissions.reason.membership_unavailable")
+	case strings.Contains(message, "resolve target channel"):
+		return L.Get("doctor.discord.permissions.reason.target_unavailable")
+	case strings.Contains(message, "resolve effective permissions"):
+		return L.Get("doctor.discord.permissions.reason.permissions_unavailable")
+	default:
+		return L.Get("doctor.discord.permissions.reason.unknown")
+	}
+}
+
+func (b *Bot) doctorThreadListenSnapshot(targetID string) string {
+	if b.manager == nil {
+		return ""
+	}
+	metadata, ok := b.manager.ThreadListenMetadataFor(targetID)
+	if !ok {
+		return ""
+	}
+	template := "doctor.thread_listen.snapshot"
+	if metadata.Source == channel.ThreadListenSourceLegacyUnknown {
+		template = "doctor.thread_listen.snapshot_legacy"
+	}
+	return L.Getf(
+		template,
+		localizedThreadListenMode(metadata.Mode),
+		localizedThreadListenSource(metadata.Source),
+		localizedThreadListenReason(metadata.Reason),
+		metadata.PolicyVersion,
+	) + "\n"
+}
+
+func localizedThreadListenMode(mode string) string {
+	switch mode {
+	case "mention":
+		return L.Get("doctor.thread_listen.mode.mention")
+	case "full":
+		return L.Get("doctor.thread_listen.mode.full")
+	default:
+		return L.Get("doctor.thread_listen.unknown")
+	}
+}
+
+func localizedThreadListenSource(source channel.ThreadListenSource) string {
+	switch source {
+	case channel.ThreadListenSourceGatewayEvent:
+		return L.Get("doctor.thread_listen.source.gateway_event")
+	case channel.ThreadListenSourceBotJob:
+		return L.Get("doctor.thread_listen.source.bot_job")
+	case channel.ThreadListenSourceExplicit:
+		return L.Get("doctor.thread_listen.source.explicit")
+	case channel.ThreadListenSourceLegacyUnknown:
+		return L.Get("doctor.thread_listen.source.legacy_unknown")
+	default:
+		return L.Get("doctor.thread_listen.unknown")
+	}
+}
+
+func localizedThreadListenReason(reason string) string {
+	switch reason {
+	case "", "open":
+		return L.Get("doctor.thread_listen.reason.open")
+	case "paused":
+		return L.Get("doctor.thread_listen.reason.paused")
+	case "thread_mode_off":
+		return L.Get("doctor.thread_listen.reason.thread_mode_off")
+	case "multi_bot":
+		return L.Get("doctor.thread_listen.reason.multi_bot")
+	case "thread_inherit":
+		return L.Get("doctor.thread_listen.reason.thread_inherit")
+	case "multi_bot_parent_paused":
+		return L.Get("doctor.thread_listen.reason.multi_bot_parent_paused")
+	case "thread_snapshot_mention":
+		return L.Get("doctor.thread_listen.reason.thread_snapshot_mention")
+	case "explicit":
+		return L.Get("doctor.thread_listen.reason.explicit")
+	case "legacy_unknown":
+		return L.Get("doctor.thread_listen.reason.legacy_unknown")
+	default:
+		return L.Get("doctor.thread_listen.unknown")
+	}
 }
 
 func (b *Bot) doctorBotPeers(targetID string) string {

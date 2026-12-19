@@ -257,6 +257,39 @@ Verification:
 
 - Regression coverage must include parent channels, threads, long split replies, delivery failure, lifecycle presentation, and the existing no-webhook-reentry guard.
 
+### Thread Permissions And Listen Snapshots Are Target-Aware
+
+Decision:
+
+- Resolve effective Discord permissions through one target-aware layer. Guild channels use their own overwrite scope; public/private threads use the parent channel overwrite scope plus thread membership and locked-archive constraints.
+- Keep `thread_modes.json` as the rollback-compatible canonical mode store. Persist capture source, reason, parent, and policy version separately in `thread_listen_meta.json`; source precedence makes bot-job capture win a raced Gateway event without rewriting legacy snapshots.
+
+Context:
+
+- A Discord library permission helper evaluated a thread against the thread object's empty overwrites and omitted a deny on the parent channel. A guild peer that could not view the parent was therefore classified as able to respond, and a new thread captured automatic multi-bot mention-only behavior even though no peer was actually eligible.
+- Gateway `ThreadCreate` and worker callbacks can observe the same bot-created thread in either order. First-write-wins made the persisted result depend on event timing.
+
+Rejected alternatives:
+
+- Special-casing one thread or deployment was rejected because permission inheritance affects peer routing, mention references, diagnostics, audit authority, webhook checks, and bot-tools targets.
+- Clearing or silently recomputing all existing snapshots was rejected because operators may rely on their established thread behavior.
+- Replacing `thread_modes.json` with a new schema was rejected because rollback binaries must keep reading and writing the canonical state.
+- Keeping a short permission TTL cache was rejected because revoked Discord access must disappear on the next decision.
+
+Current scope:
+
+- New thread captures evaluate the parent target and persist deterministic provenance. Bot-job capture outranks the provisional Gateway event; explicit snapshots outrank both.
+- Existing snapshots remain immutable and appear as legacy provenance. If an older rollback binary changes the canonical mode, a mismatched sidecar entry is ignored on the next upgrade.
+- Explicit `/pause` and `/back`, conversation leases, human-intent guards, bot-authored ingress rejection, webhook admission, and A2A routing keep their existing precedence.
+
+Future trigger:
+
+- Revisit thread constraints if Discord changes permission inheritance, private-thread membership APIs, or locked-thread send semantics. Extend the shared resolver rather than adding caller-specific exceptions.
+
+Verification:
+
+- Regression coverage must reproduce the parent-deny library gap, public/private/locked thread constraints, immediate permission revocation, deterministic Gateway/worker ordering, legacy and rollback state compatibility, localized diagnostics, and unchanged listen-mode/lease behavior.
+
 ## Current Safe Egress Decisions
 
 ### Document Files Are Extracted To Text, Not Rewritten In Original Format

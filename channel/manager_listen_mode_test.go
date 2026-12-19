@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,6 +61,78 @@ func TestThreadModePersistsAcrossManagerRestart(t *testing.T) {
 	}
 	if !restarted.ThreadMentionOnly("thread-mention", "channel-1") {
 		t.Fatal("expected thread mention-only snapshot to persist")
+	}
+}
+
+func TestThreadListenMetadataPreservesLegacyCanonicalState(t *testing.T) {
+	dataDir := t.TempDir()
+	legacy := persistedThreadModes{
+		Channels: map[string]string{"channel-1": "on"},
+		Threads:  map[string]string{"legacy-thread": "mention"},
+	}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "thread_modes.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(ManagerConfig{DataDir: dataDir})
+	metadata, ok := m.ThreadListenMetadataFor("legacy-thread")
+	if !ok || metadata.Source != ThreadListenSourceLegacyUnknown || metadata.PolicyVersion != 1 {
+		t.Fatalf("legacy metadata = %+v, ok=%t", metadata, ok)
+	}
+	m.CaptureBotThreadListenMode("legacy-thread", "channel-1", false, "open")
+	if mode, _ := m.ThreadListenSnapshot("legacy-thread"); mode != "mention" {
+		t.Fatalf("bot capture rewrote legacy snapshot to %q", mode)
+	}
+
+	m.CaptureGatewayThreadListenMode("new-thread", "channel-1", false, "open")
+	canonicalData, err := os.ReadFile(filepath.Join(dataDir, "thread_modes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rollbackReadable persistedThreadModes
+	if err := json.Unmarshal(canonicalData, &rollbackReadable); err != nil {
+		t.Fatalf("legacy reader cannot decode canonical state: %v", err)
+	}
+	if rollbackReadable.Threads["legacy-thread"] != "mention" || rollbackReadable.Threads["new-thread"] != "full" {
+		t.Fatalf("canonical thread modes = %+v", rollbackReadable.Threads)
+	}
+
+	restarted := NewManager(ManagerConfig{DataDir: dataDir})
+	metadata, ok = restarted.ThreadListenMetadataFor("new-thread")
+	if !ok || metadata.Source != ThreadListenSourceGatewayEvent || metadata.PolicyVersion != threadListenPolicyVersion {
+		t.Fatalf("new metadata after restart = %+v, ok=%t", metadata, ok)
+	}
+}
+
+func TestThreadListenMetadataIgnoresSidecarAfterLegacyRollbackChange(t *testing.T) {
+	dataDir := t.TempDir()
+	m := NewManager(ManagerConfig{DataDir: dataDir})
+	m.CaptureBotThreadListenMode("thread-1", "channel-1", false, "open")
+
+	rollbackState := persistedThreadModes{
+		Channels: map[string]string{},
+		Threads:  map[string]string{"thread-1": "mention"},
+	}
+	data, err := json.Marshal(rollbackState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "thread_modes.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := NewManager(ManagerConfig{DataDir: dataDir})
+	mode, ok := restarted.ThreadListenSnapshot("thread-1")
+	if !ok || mode != "mention" {
+		t.Fatalf("rollback canonical mode = (%q, %t), want (mention, true)", mode, ok)
+	}
+	metadata, ok := restarted.ThreadListenMetadataFor("thread-1")
+	if !ok || metadata.Source != ThreadListenSourceLegacyUnknown {
+		t.Fatalf("stale sidecar metadata was trusted: %+v, ok=%t", metadata, ok)
 	}
 }
 

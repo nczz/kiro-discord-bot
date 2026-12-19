@@ -1735,6 +1735,31 @@ func TestDoctorBotPeersExplainsNoRespondingPeer(t *testing.T) {
 	}
 }
 
+func TestDoctorThreadListenSnapshotLocalizesProvenance(t *testing.T) {
+	L.Load("en")
+	manager := channel.NewManager(channel.ManagerConfig{})
+	manager.CaptureBotThreadListenMode("thread-1", "channel-1", false, "open")
+	b := &Bot{manager: manager}
+
+	got := b.doctorThreadListenSnapshot("thread-1")
+	for _, want := range []string{"full-listen", "bot-created job", "open parent", "policy v2"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("doctor thread snapshot missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestDoctorThreadPermissionsUseParentOverwriteScope(t *testing.T) {
+	L.Load("en")
+	ds := testPeerPermissionSession(t, []*discordgo.PermissionOverwrite{botMemberDenyOverwrite("bot-1")})
+	b := &Bot{discord: ds}
+
+	got := b.doctorCurrentTargetPermissionSet("current target", "bot-1", "thread-1")
+	if !strings.Contains(got, "view channel") {
+		t.Fatalf("doctor thread permissions ignored parent deny:\n%s", got)
+	}
+}
+
 func TestDoctorConversationLeaseShowsContentFreeState(t *testing.T) {
 	L.Load("en")
 	manager := channel.NewManager(channel.ManagerConfig{})
@@ -1771,14 +1796,12 @@ func TestSlashCommandAllowedInTargetRequiresBotChannelAccess(t *testing.T) {
 	}
 }
 
-func TestPeerPermissionCacheCachesChannelChecks(t *testing.T) {
-	b := &Bot{peerPermCache: make(map[string]peerPermissionCacheEntry)}
+func TestPeerPermissionsRefreshAfterChannelAccessChanges(t *testing.T) {
 	ds := testPeerPermissionSession(t, nil)
 
-	if !b.peerCanRespondInTarget(ds, "bot-2", "channel-1") {
+	if !peerCanRespondInTarget(ds, "bot-2", "channel-1") {
 		t.Fatal("expected peer to be allowed initially")
 	}
-	// Deny after the first check; the second read should still use the TTL cache.
 	ch, err := ds.State.Channel("channel-1")
 	if err != nil {
 		t.Fatalf("Channel: %v", err)
@@ -1786,10 +1809,10 @@ func TestPeerPermissionCacheCachesChannelChecks(t *testing.T) {
 	ch.PermissionOverwrites = []*discordgo.PermissionOverwrite{{
 		ID:   "bot-2",
 		Type: discordgo.PermissionOverwriteTypeMember,
-		Deny: discordgo.PermissionSendMessages,
+		Deny: discordgo.PermissionSendMessages | discordgo.PermissionSendMessagesInThreads,
 	}}
-	if !b.peerCanRespondInTarget(ds, "bot-2", "channel-1") {
-		t.Fatal("expected cached peer permission result")
+	if peerCanRespondInTarget(ds, "bot-2", "channel-1") {
+		t.Fatal("stale peer permission survived channel access change")
 	}
 }
 
@@ -1810,6 +1833,9 @@ func TestUserCanManageAuditTargetUsesDiscordChannelPermissions(t *testing.T) {
 	}
 	if b.userCanManageAuditTarget(ds, "viewer", "channel-1") {
 		t.Fatal("viewer without manage permission should be denied")
+	}
+	if !b.userCanManageAuditTarget(ds, "manager", "thread-1") {
+		t.Fatal("manager permission inherited from thread parent should be allowed")
 	}
 }
 

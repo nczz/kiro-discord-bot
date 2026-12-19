@@ -303,9 +303,6 @@ func (b *Bot) clearDeletedTargetCaches(targetIDs []string) {
 		}
 		b.discussionContext.mu.Unlock()
 	}
-	b.peerPermMu.Lock()
-	b.peerPermCache = make(map[string]peerPermissionCacheEntry)
-	b.peerPermMu.Unlock()
 	b.webshareWebhookMu.Lock()
 	for _, id := range targetIDs {
 		if credential, ok := b.webshareWebhookByChannel[id]; ok {

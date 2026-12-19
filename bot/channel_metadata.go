@@ -63,7 +63,7 @@ func (b *Bot) channelMetadataEntryForCurrentBot(ds *discordgo.Session, guildID s
 	if err := ds.State.ChannelAdd(ch); err != nil {
 		log.Printf("[channel-meta] cache channel=%s: %v", ch.ID, err)
 	}
-	if !b.peerCanRespondInTarget(ds, ds.State.User.ID, ch.ID) {
+	if !peerCanRespondInTarget(ds, ds.State.User.ID, ch.ID) {
 		return channelmeta.Entry{}, false
 	}
 	return channelmeta.Entry{

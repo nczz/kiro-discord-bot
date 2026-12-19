@@ -12,11 +12,11 @@ The canonical listen-mode documentation now lives on the static documentation si
 - `/pause` switches to mention-only, clears the target lease, and disables new parent-channel task threads.
 - `/back` restores full-listen mode and new parent-channel task threads.
 - Multi-bot channels can automatically switch to mention-only to avoid bot-to-bot loops.
-- Guild-wide peer discovery is only a catalog; agent prompts and mention refs include a peer only when it can view and respond in the current channel or thread.
+- Guild-wide peer discovery is only a catalog; agent prompts and mention refs include a peer only when the shared target-aware permission resolver confirms it can view and respond in the current channel or thread. Thread checks inherit parent overwrites and apply private-membership and locked-archive constraints.
 - Bot-authored Discord messages never enter agent job ingress. Peer mentions are visible notifications only; cross-runtime delegation and collaboration use A2A tasks.
-- Thread agents, including manually created task threads, keep the listen behavior captured when the thread was created.
+- Thread agents, including manually created task threads, keep the listen behavior captured when the thread was created. Canonical persisted mode state remains rollback-compatible; capture provenance is additive metadata.
 - Discord channel webhooks are ignored unless `/webhook mode:on` is set for the parent channel; even then, the webhook content must start with the bot's real mention shown by `/webhook mode:status`.
 - Conversation leases affect admission only. Every message keeps its own Discord actor for permissions, audit, usage, and policy checks.
-- Run `/doctor` in the target channel or thread to inspect the effective behavior and content-free lease counters.
+- Run `/doctor` in the target channel or thread to inspect effective behavior, target-aware permissions, thread snapshot provenance, and content-free lease counters.
 
 [listen-modes]: https://nczz.github.io/kiro-discord-bot/guide/listen-modes.html

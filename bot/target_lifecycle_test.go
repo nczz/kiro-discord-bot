@@ -53,7 +53,6 @@ func TestThreadDeleteDisablesDynamicWorkAndClearsTargetState(t *testing.T) {
 		cronStore:         cronStore,
 		monitorStore:      monitorStore,
 		discussionContext: newDiscordDiscussionContextCache(),
-		peerPermCache:     make(map[string]peerPermissionCacheEntry),
 	}
 	b.cronTask = heartbeat.NewCronTask(cronStore, nil, dir, "UTC", "guild-1", 1)
 	b.monitorTask = heartbeat.NewMonitorTask(monitorStore, nil, dir, "UTC", "guild-1", 1)
@@ -75,6 +74,9 @@ func TestThreadDeleteDisablesDynamicWorkAndClearsTargetState(t *testing.T) {
 	if _, ok := manager.ThreadListenSnapshot("thread-1"); ok {
 		t.Fatal("thread listen state survived deletion")
 	}
+	if _, ok := manager.ThreadListenMetadataFor("thread-1"); ok {
+		t.Fatal("thread listen metadata survived deletion")
+	}
 	if actions, err := botegress.ReadPending(dir); err != nil || len(actions) != 0 {
 		t.Fatalf("pending egress survived deletion: actions=%+v err=%v", actions, err)
 	}
@@ -95,7 +97,7 @@ func TestChannelDeleteDisablesBoundCron(t *testing.T) {
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store, peerPermCache: make(map[string]peerPermissionCacheEntry)}
+	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store}
 	b.cronTask = heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 1)
 
 	b.handleChannelDelete(nil, &discordgo.ChannelDelete{Channel: &discordgo.Channel{ID: "channel-1", GuildID: "guild-1"}})
@@ -119,7 +121,7 @@ func TestCategoryDeleteDoesNotDisableChildChannelWork(t *testing.T) {
 	if err := channelmeta.Upsert(dir, channelmeta.Entry{ID: "child-channel", GuildID: "guild-1", Type: "channel", ParentChannelID: "deleted-category"}); err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store, peerPermCache: make(map[string]peerPermissionCacheEntry)}
+	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store}
 	b.cronTask = heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 1)
 
 	b.handleChannelDelete(nil, &discordgo.ChannelDelete{Channel: &discordgo.Channel{ID: "deleted-category", GuildID: "guild-1", Type: discordgo.ChannelTypeGuildCategory}})
@@ -145,7 +147,7 @@ func TestReadyReconciliationDisablesWorkForTargetDeletedWhileOffline(t *testing.
 		t.Fatal(err)
 	}
 	ds.Client = &http.Client{Transport: unavailableDiscordTargetTransport{}}
-	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store, peerPermCache: make(map[string]peerPermissionCacheEntry)}
+	b := &Bot{guildID: "guild-1", dataDir: dir, cronStore: store}
 	b.cronTask = heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 1)
 
 	b.reconcileDynamicDiscordTargets(ds, "guild-1")

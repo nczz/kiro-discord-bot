@@ -57,8 +57,6 @@ type Bot struct {
 	peerMu                        sync.RWMutex
 	peers                         []BotPeer
 	manualPeers                   []BotPeer
-	peerPermMu                    sync.Mutex
-	peerPermCache                 map[string]peerPermissionCacheEntry
 	gmUserIDs                     map[string]bool
 	gatewayWatchdog               GatewayWatchdogConfig
 	gatewayStateMu                sync.RWMutex
@@ -224,7 +222,6 @@ func NewFromConfig(cfg BotConfig) (*Bot, error) {
 		sttMaxDuration:           cfg.STTMaxDurationSec,
 		peers:                    activeBotPeers(manualPeers),
 		manualPeers:              manualPeers,
-		peerPermCache:            make(map[string]peerPermissionCacheEntry),
 		gmUserIDs:                parseDiscordUserIDSet(cfg.GMUserIDs),
 		gatewayWatchdog:          heartbeat.NormalizeGatewayWatchdogConfig(cfg.GatewayWatchdog),
 		auditRecorder:            auditRecorder,

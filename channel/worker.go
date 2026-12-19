@@ -61,7 +61,8 @@ type Job struct {
 	// QueuedReactionAdded is true only after Discord accepted the initial ⏳.
 	// The manager sets it before enqueue so the worker can reconcile that marker.
 	QueuedReactionAdded       bool
-	ThreadMentionOnly         bool // listen snapshot for newly created agent threads
+	ThreadMentionOnly         bool   // listen snapshot for newly created agent threads
+	ThreadListenReason        string // localized later; stored as internal diagnostic provenance
 	BotToolsTargetID          string
 	DisableBotEgress          bool
 	RemoteA2A                 bool
@@ -152,7 +153,7 @@ type Worker struct {
 
 	onActivity      func()      // called during work to signal liveness (prevents idle cleanup)
 	onIdle          func() bool // called when a job finishes; true means the worker was stopped
-	onThreadCreated func(threadID string, mentionOnly bool)
+	onThreadCreated func(threadID string, mentionOnly bool, reason string)
 	onBeforeFinal   func(targetChannelID string) int
 	onMentionRefs   func([]discordmention.Ref)
 	onResponseSent  func(targetID, messageID string)
@@ -245,7 +246,7 @@ func (w *Worker) OnActivityFunc(fn func()) { w.onActivity = fn }
 // OnIdleFunc sets a callback invoked after a job finishes.
 func (w *Worker) OnIdleFunc(fn func() bool) { w.onIdle = fn }
 
-func (w *Worker) OnThreadCreatedFunc(fn func(threadID string, mentionOnly bool)) {
+func (w *Worker) OnThreadCreatedFunc(fn func(threadID string, mentionOnly bool, reason string)) {
 	w.onThreadCreated = fn
 }
 
@@ -1028,7 +1029,7 @@ func (w *Worker) execute(job *Job) {
 		}
 		threadID = thread.ID
 		if w.onThreadCreated != nil {
-			w.onThreadCreated(threadID, job.ThreadMentionOnly)
+			w.onThreadCreated(threadID, job.ThreadMentionOnly, job.ThreadListenReason)
 		}
 	}
 

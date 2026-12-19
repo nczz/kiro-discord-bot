@@ -20,7 +20,9 @@ A delivery failure may intentionally add one diagnostic hint beside `❌`, such 
 
 ## Thread Behavior
 
-Each task thread, including one created manually in Discord, keeps the listen mode captured when it was created. Later parent-channel changes do not silently rewrite old thread behavior.
+Each task thread, including one created manually in Discord, keeps the listen mode captured when it was created. The capture evaluates peer eligibility against the parent channel's effective permission overwrites; a thread cannot become mention-only merely because a library omitted inherited parent denies. Later parent-channel changes do not silently rewrite old thread behavior.
+
+The canonical persisted mode schema stays backward-compatible. New releases store capture source, reason, parent, and policy version as additive metadata. Older snapshots remain unchanged and are reported as legacy provenance; rollback binaries can continue using the canonical mode state.
 
 Thread agents are independent from the parent channel agent. Work in one thread does not block the parent channel or another thread.
 
@@ -56,4 +58,4 @@ Bot-authored Discord messages are never accepted as agent jobs, even when a know
 
 ## Debugging Listen Mode
 
-Run `/doctor` in the target channel or thread. It reports whether the context is open, mention-only, opened by `/back`, or in automatic multi-bot mention-only mode. It also checks whether the bot can view/respond and shows content-free participant, room, and reply-anchor lease counters.
+Run `/doctor` in the target channel or thread. It reports whether the context is open, mention-only, opened by `/back`, or in automatic multi-bot mention-only mode. For threads it also reports the captured mode, localized source/reason, and policy version, while legacy snapshots are clearly marked. Permission checks use the parent overwrite scope plus thread type/membership constraints. `/doctor` also shows content-free participant, room, and reply-anchor lease counters.

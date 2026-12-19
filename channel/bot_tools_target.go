@@ -9,6 +9,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/nczz/kiro-discord-bot/internal/discordmention"
+	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 )
 
 type botToolsTargetState struct {
@@ -165,12 +166,12 @@ func botToolsRequesterPermissions(ds *discordgo.Session, userID, targetID, fallb
 }
 
 func botToolsPermissionsForTarget(ds *discordgo.Session, userID, targetID string) (bool, bool, bool) {
-	perms, err := ds.UserChannelPermissions(userID, targetID)
+	result, err := discordperm.Resolve(ds, userID, targetID)
 	if err != nil {
 		return false, false, false
 	}
-	canManageChannel := perms&int64(discordgo.PermissionAdministrator|discordgo.PermissionManageChannels) != 0
-	canManageGuild := perms&int64(discordgo.PermissionAdministrator|discordgo.PermissionManageGuild) != 0
+	canManageChannel := result.HasAny(int64(discordgo.PermissionAdministrator | discordgo.PermissionManageChannels))
+	canManageGuild := result.HasAny(int64(discordgo.PermissionAdministrator | discordgo.PermissionManageGuild))
 	return canManageChannel, canManageGuild, true
 }
 

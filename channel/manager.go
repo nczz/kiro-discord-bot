@@ -36,10 +36,11 @@ type Manager struct {
 	workers            map[string]*Worker
 	agents             map[string]*acp.Agent
 	paused             map[string]bool
-	threadMode         map[string]bool       // parent channel ID -> agent opens new threads (default true)
-	threadListen       map[string]string     // thread ID -> "full" or "mention" snapshot
-	outputMode         map[string]OutputMode // channelID/threadID → output mode (default folded when absent)
-	webhookListen      map[string]bool       // parent channel ID -> allow tagged Discord webhook messages (default false)
+	threadMode         map[string]bool                 // parent channel ID -> agent opens new threads (default true)
+	threadListen       map[string]string               // thread ID -> "full" or "mention" snapshot
+	threadListenMeta   map[string]ThreadListenMetadata // additive provenance; legacy mode file remains canonical
+	outputMode         map[string]OutputMode           // channelID/threadID → output mode (default folded when absent)
+	webhookListen      map[string]bool                 // parent channel ID -> allow tagged Discord webhook messages (default false)
 	conversationLeases map[string]*conversationLease
 	store              *SessionStore
 	kiroCLI            string
@@ -237,6 +238,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		paused:              make(map[string]bool),
 		threadMode:          make(map[string]bool),
 		threadListen:        make(map[string]string),
+		threadListenMeta:    make(map[string]ThreadListenMetadata),
 		outputMode:          make(map[string]OutputMode),
 		webhookListen:       make(map[string]bool),
 		conversationLeases:  make(map[string]*conversationLease),
@@ -374,6 +376,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 	if err := m.loadThreadModes(); err != nil {
 		log.Printf("[manager] load thread modes: %v", err)
+	}
+	if err := m.loadThreadListenMetadata(); err != nil {
+		log.Printf("[manager] load thread listen metadata: %v", err)
 	}
 	if err := m.loadWebhookListen(); err != nil {
 		log.Printf("[manager] load webhook listen modes: %v", err)
@@ -1166,6 +1171,7 @@ func (m *Manager) deactivateDiscordTarget(targetID, parentChannelID string, remo
 		for id := range targets {
 			delete(m.paused, id)
 			delete(m.threadListen, id)
+			delete(m.threadListenMeta, id)
 			delete(m.outputMode, id)
 			delete(m.flashMemory, id)
 		}
@@ -1176,6 +1182,9 @@ func (m *Manager) deactivateDiscordTarget(targetID, parentChannelID string, remo
 		}
 		if err := m.saveThreadModesLocked(); err != nil {
 			log.Printf("[manager] remove deleted target thread modes target=%s: %v", targetID, err)
+		}
+		if err := m.saveThreadListenMetadataLocked(); err != nil {
+			log.Printf("[manager] remove deleted target thread metadata target=%s: %v", targetID, err)
 		}
 		if err := m.saveWebhookListenLocked(); err != nil {
 			log.Printf("[manager] remove deleted target webhook mode target=%s: %v", targetID, err)
@@ -3147,8 +3156,8 @@ func (m *Manager) startAgentAndWorkerWithModelFallback(channelID string, allowSt
 	w.SetUsageLimits(m.usageLimits)
 	w.SetAuditSink(m.audit)
 	w.setRecoveryStore(m.recovery)
-	w.OnThreadCreatedFunc(func(threadID string, mentionOnly bool) {
-		m.CaptureThreadListenMode(threadID, mentionOnly)
+	w.OnThreadCreatedFunc(func(threadID string, mentionOnly bool, reason string) {
+		m.CaptureBotThreadListenMode(threadID, channelID, mentionOnly, reason)
 		m.OpenConversationRoom(threadID, time.Now())
 	})
 	w.OnResponseSentFunc(func(targetID, messageID string) {
@@ -4085,33 +4094,55 @@ func (m *Manager) ThreadModeEnabled(parentChannelID string) bool {
 func (m *Manager) SetThreadListenMode(threadID string, mentionOnly bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if mentionOnly {
-		m.threadListen[threadID] = "mention"
-	} else {
-		m.threadListen[threadID] = "full"
+	mode := threadListenMode(mentionOnly)
+	m.threadListen[threadID] = mode
+	m.threadListenMeta[threadID] = newThreadListenMetadata(mode, "", ThreadListenSourceExplicit, "explicit")
+	m.saveThreadListenStateLocked(threadID)
+}
+
+// CaptureGatewayThreadListenMode records the effective parent mode observed
+// from a Discord thread event. A later bot-job capture may replace this
+// provisional decision, independent of event ordering.
+func (m *Manager) CaptureGatewayThreadListenMode(threadID, parentID string, mentionOnly bool, reason string) {
+	m.captureThreadListenMode(threadID, parentID, mentionOnly, ThreadListenSourceGatewayEvent, reason)
+}
+
+// CaptureBotThreadListenMode records the parent decision carried by the job
+// that created a task thread. It takes precedence over a raced gateway event.
+func (m *Manager) CaptureBotThreadListenMode(threadID, parentID string, mentionOnly bool, reason string) {
+	m.captureThreadListenMode(threadID, parentID, mentionOnly, ThreadListenSourceBotJob, reason)
+}
+
+func (m *Manager) captureThreadListenMode(threadID, parentID string, mentionOnly bool, source ThreadListenSource, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mode := threadListenMode(mentionOnly)
+	if _, exists := m.threadListen[threadID]; exists {
+		metadata, hasMetadata := m.threadListenMeta[threadID]
+		if !hasMetadata || threadListenSourcePriority(source) <= threadListenSourcePriority(metadata.Source) {
+			return
+		}
 	}
+	m.threadListen[threadID] = mode
+	m.threadListenMeta[threadID] = newThreadListenMetadata(mode, parentID, source, reason)
+	m.saveThreadListenStateLocked(threadID)
+}
+
+func (m *Manager) saveThreadListenStateLocked(threadID string) {
 	if err := m.saveThreadModesLocked(); err != nil {
 		log.Printf("[manager] save thread listen mode for %s: %v", threadID, err)
+		return
+	}
+	if err := m.saveThreadListenMetadataLocked(); err != nil {
+		log.Printf("[manager] save thread listen metadata for %s: %v", threadID, err)
 	}
 }
 
-// CaptureThreadListenMode records the effective parent mode for a newly created
-// thread. The first capture wins so duplicate gateway events cannot rewrite the
-// thread's creation-time behavior.
-func (m *Manager) CaptureThreadListenMode(threadID string, mentionOnly bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.threadListen[threadID]; ok {
-		return
-	}
+func threadListenMode(mentionOnly bool) string {
 	if mentionOnly {
-		m.threadListen[threadID] = "mention"
-	} else {
-		m.threadListen[threadID] = "full"
+		return "mention"
 	}
-	if err := m.saveThreadModesLocked(); err != nil {
-		log.Printf("[manager] save thread listen mode for %s: %v", threadID, err)
-	}
+	return "full"
 }
 
 func (m *Manager) ThreadListenSnapshot(threadID string) (string, bool) {

@@ -20,7 +20,9 @@ Delivery failure 可能刻意在 `❌` 旁再加一個診斷提示，例如 `�
 
 ## Thread 行為
 
-每個 task thread（包含在 Discord 中手動建立的 thread）都會保留建立當下捕捉的 listen mode；之後 parent channel 的變更不會默默改寫舊 thread 的行為。
+每個 task thread（包含在 Discord 中手動建立的 thread）都會保留建立當下捕捉的 listen mode。捕捉時會依 parent channel 的有效 permission overwrites 判斷 peer eligibility；不能因 library 漏套用 parent deny，就把 thread 錯判為 mention-only。之後 parent channel 的變更不會默默改寫舊 thread 的行為。
+
+Canonical persisted mode schema 維持向下相容。新版會把捕捉來源、原因、parent 與 policy version 存為附加 metadata。既有快照不會被改寫，診斷時會標示為 legacy provenance；rollback binary 仍可繼續使用 canonical mode state。
 
 Thread agent 和 parent channel agent 彼此獨立。一個 thread 的工作不會阻塞 parent channel 或其他 thread。
 
@@ -56,4 +58,4 @@ Bot-authored Discord 訊息一律不會成為 agent job，即使來源是已知 
 
 ## Debug Listen Mode
 
-在目標 channel 或 thread 執行 `/doctor`。它會顯示目前是 open、mention-only、由 `/back` 開放，或 automatic multi-bot mention-only，也會檢查 bot 是否能 view/respond，並顯示不含內容的 participant、room 與 reply-anchor lease 計數。
+在目標 channel 或 thread 執行 `/doctor`。它會顯示目前是 open、mention-only、由 `/back` 開放，或 automatic multi-bot mention-only。對 thread 也會顯示捕捉的 mode、已本地化的來源/原因與 policy version，並清楚標示 legacy snapshot。權限檢查會使用 parent overwrite scope，再套用 thread type/membership constraints。`/doctor` 也會顯示不含內容的 participant、room 與 reply-anchor lease 計數。

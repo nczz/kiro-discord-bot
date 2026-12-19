@@ -81,8 +81,8 @@ func TestPeerContextForTargetIncludesPeerWithEffectiveAccess(t *testing.T) {
 func TestPeerContextForTargetUsesFreshPermissionsAfterRevocation(t *testing.T) {
 	b := &Bot{peers: parseBotPeers("AlphaBot:bot-1,BetaBot:bot-2")}
 	ds := testPeerPermissionSession(t, nil)
-	if !b.peerCanRespondInTarget(ds, "bot-2", "channel-1") {
-		t.Fatal("expected initial cached permission check to allow peer")
+	if !peerCanRespondInTarget(ds, "bot-2", "channel-1") {
+		t.Fatal("expected initial permission check to allow peer")
 	}
 	ch, err := ds.State.Channel("channel-1")
 	if err != nil {

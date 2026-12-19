@@ -2484,7 +2484,7 @@ func TestWorkerAutoCreatedThreadUpdatesBotToolsTargetState(t *testing.T) {
 	w.SetBotToolsTargetStatePath(statePath)
 
 	var createdThread string
-	w.OnThreadCreatedFunc(func(threadID string, mentionOnly bool) {
+	w.OnThreadCreatedFunc(func(threadID string, mentionOnly bool, reason string) {
 		createdThread = threadID
 	})
 	var drainedTarget string
