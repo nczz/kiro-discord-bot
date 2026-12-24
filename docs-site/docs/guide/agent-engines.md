@@ -138,10 +138,10 @@ If `OMP_PROFILE` is not configured, OMP uses the default profile. This is intent
 | Area | Kiro CLI | OMP |
 | --- | --- | --- |
 | Recommended default | Yes. | No, opt-in after setup. |
-| Model listing | Can use Kiro fallback paths. | Requires an active ACP session because models come from `session/new`. |
+| Model listing | Can use Kiro fallback paths. | Active sessions use their live catalog. Inactive scopes use a short-lived probe: `session/options` when advertised, otherwise a temporary session for backward compatibility. |
 | Model switching | V2 uses `session/set_model`; V3 uses `session/set_config_option` with `configId=model`. | Uses `session/set_config_option` with `configId=model`. |
 | Thinking level | Available only when the active harness advertises a `thought_level` config option. | `/thinking` discovers the current model-dependent choices and applies the advertised config option ID. |
-| Session capabilities | Optional methods are used only when advertised. | Latest OMP advertises list, resume, close, and unstable fork; the bot records these capabilities and does not assume them for other agents. |
+| Session capabilities | Optional methods are used only when advertised. Stable options, title, and delete methods fail closed when absent; standard title/time updates are tracked. | Latest OMP advertises list, resume, close, and unstable fork; the bot records these capabilities and does not assume options, title, or delete support. |
 | Usage metadata | V2 reads `_kiro.dev/metadata`; V3 reads `session_info_update`. Both record credits when metering is present. | USD cost when OMP `usage_update` metadata is present. |
 | Runtime settings | Isolated `KIRO_HOME` and `KIRO_MCP_CONFIG`. | Isolated `--session-dir`, optional `OMP_PROFILE`. |
 | MCP injection | Same bot policy and proxy layer. | Same bot policy and proxy layer. |

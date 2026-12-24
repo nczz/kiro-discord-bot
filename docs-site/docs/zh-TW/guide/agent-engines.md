@@ -138,10 +138,10 @@ OMP_PROFILE=kiro-discord-bot omp setup
 | 項目 | Kiro CLI | OMP |
 | --- | --- | --- |
 | 建議預設 | 是。 | 否，完成設定後 opt-in。 |
-| Model listing | 可使用 Kiro fallback paths。 | 需要 active ACP session，因為 models 來自 `session/new`。 |
+| Model listing | 可使用 Kiro fallback paths。 | Active session 使用 live catalog；inactive scope 使用短生命週期 probe：agent 回報支援時走 `session/options`，否則為相容舊版而建立 temporary session。 |
 | Model switching | V2 使用 `session/set_model`；V3 使用 `session/set_config_option` 與 `configId=model`。 | 使用 `session/set_config_option` 與 `configId=model`。 |
 | Thinking level | 只有 active harness 回報 `thought_level` config option 時可用。 | `/thinking` 會探索目前 model 對應的選項，並套用 agent 回報的 config option ID。 |
-| Session capabilities | Optional method 只在 agent 回報支援時使用。 | 最新 OMP 回報 list、resume、close 與 unstable fork；bot 會記錄能力，不對其他 agent 做假設。 |
+| Session capabilities | Optional method 只在 agent 回報支援時使用。Stable options、title、delete 缺少 capability 時會 fail closed，並追蹤標準 title/time updates。 | 最新 OMP 回報 list、resume、close 與 unstable fork；bot 會記錄能力，不假設支援 options、title 或 delete。 |
 | Usage metadata | V2 讀取 `_kiro.dev/metadata`；V3 讀取 `session_info_update`；有 metering 時都記錄 credits。 | 有 OMP `usage_update` metadata 時記錄 USD cost。 |
 | Runtime settings | 隔離 `KIRO_HOME` 與 `KIRO_MCP_CONFIG`。 | 隔離 `--session-dir`，可選 `OMP_PROFILE`。 |
 | MCP injection | 同一套 bot policy 與 proxy layer。 | 同一套 bot policy 與 proxy layer。 |

@@ -257,10 +257,13 @@ func TestAgentModelAndModeHelpers(t *testing.T) {
 func TestAgentSessionCapabilityHelpersAcceptObjectShape(t *testing.T) {
 	a := &Agent{initResult: &InitializeResult{AgentCapabilities: &AgentCapabilities{
 		SessionCapabilities: map[string]interface{}{
-			"resume": map[string]interface{}{},
-			"close":  true,
-			"fork":   map[string]interface{}{},
-			"list":   nil,
+			"resume":  map[string]interface{}{},
+			"close":   true,
+			"fork":    map[string]interface{}{},
+			"options": map[string]interface{}{},
+			"delete":  map[string]interface{}{},
+			"title":   map[string]interface{}{},
+			"list":    nil,
 		},
 	}}}
 	if !a.SupportsResumeSession() {
@@ -272,8 +275,106 @@ func TestAgentSessionCapabilityHelpersAcceptObjectShape(t *testing.T) {
 	if !a.SupportsForkSession() {
 		t.Fatal("fork object capability should be supported")
 	}
+	if !a.SupportsSessionOptions() || !a.SupportsDeleteSession() || !a.SupportsSessionTitle() {
+		t.Fatal("stable lifecycle object capabilities should be supported")
+	}
 	if a.SupportsListSessions() {
 		t.Fatal("nil list capability should not be supported")
+	}
+}
+
+func TestInitializeParamsAdvertisesHandledBooleanConfigOptions(t *testing.T) {
+	raw, err := json.Marshal(initializeParams(AgentOptions{BotVersion: "test"}))
+	if err != nil {
+		t.Fatalf("marshal initialize params: %v", err)
+	}
+	var params struct {
+		ClientCapabilities struct {
+			Session struct {
+				ConfigOptions struct {
+					Boolean map[string]interface{} `json:"boolean"`
+				} `json:"configOptions"`
+			} `json:"session"`
+		} `json:"clientCapabilities"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("unmarshal initialize params: %v", err)
+	}
+	if params.ClientCapabilities.Session.ConfigOptions.Boolean == nil {
+		t.Fatal("boolean config option support was not advertised")
+	}
+}
+
+func TestInitialSelectConfigOptionUsesCategoryAndAdvertisedValue(t *testing.T) {
+	options := []SessionConfigOption{{
+		ID:           "runtime-model",
+		Category:     "model",
+		Type:         "select",
+		CurrentValue: "model-a",
+		Options:      json.RawMessage(`[{"value":"model-a","name":"A"},{"value":"model-b","name":"B"}]`),
+	}}
+	got, err := initialSelectConfigOption(options, "model", "model-b")
+	if err != nil {
+		t.Fatalf("initialSelectConfigOption: %v", err)
+	}
+	if got.ConfigID != "runtime-model" || got.Value != "model-b" {
+		t.Fatalf("initial option = %+v", got)
+	}
+	if _, err := initialSelectConfigOption(options, "model", "missing"); err == nil {
+		t.Fatal("unadvertised initial model should fail")
+	}
+	if err := verifyInitialConfigOption(options, got); err == nil {
+		t.Fatal("ignored initial model should fail")
+	}
+	options[0].CurrentValue = "model-b"
+	if err := verifyInitialConfigOption(options, got); err != nil {
+		t.Fatalf("applied initial model: %v", err)
+	}
+	if err := verifyInitialConfigOption(nil, got); err == nil {
+		t.Fatal("omitted initial model result should fail")
+	}
+}
+
+func TestOptionalSessionMethodsFailBeforeTransportWhenCapabilityIsAbsent(t *testing.T) {
+	a := &Agent{SessionID: "sid-test"}
+	if _, err := a.QuerySessionOptions("/tmp/project", ""); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("QuerySessionOptions error = %v", err)
+	}
+	a.initResult = &InitializeResult{AgentCapabilities: &AgentCapabilities{
+		SessionCapabilities: map[string]interface{}{"options": map[string]interface{}{}},
+	}}
+	if _, err := a.QuerySessionOptions("/tmp/project", "sid-test"); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("QuerySessionOptions existing-session error = %v", err)
+	}
+	a.initResult = nil
+	if _, err := a.SetSessionTitle("sid-test", "Title"); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("SetSessionTitle error = %v", err)
+	}
+	if err := a.DeleteSession("sid-test"); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("DeleteSession error = %v", err)
+	}
+	if err := a.CloseSession(); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("CloseSession error = %v", err)
+	}
+	if _, _, err := a.ListSessions(""); !errors.Is(err, ErrSessionCapabilityUnavailable) {
+		t.Fatalf("ListSessions error = %v", err)
+	}
+}
+
+func TestAgentAppliesStandardSessionInfoUpdateAndClearsNulls(t *testing.T) {
+	a := &Agent{}
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{"sessionUpdate":"session_info_update","title":"Investigate timeout","updatedAt":"2026-12-24T12:00:00Z"}
+	}`))
+	if got := a.SessionTitle(); got != "Investigate timeout" {
+		t.Fatalf("session title = %q", got)
+	}
+	if got := a.SessionUpdatedAt(); got != "2026-12-24T12:00:00Z" {
+		t.Fatalf("session updatedAt = %q", got)
+	}
+	a.applyStandardSessionInfo(json.RawMessage(" \nnull\t"), json.RawMessage("null"))
+	if a.SessionTitle() != "" || a.SessionUpdatedAt() != "" {
+		t.Fatalf("null session metadata was not cleared: %q %q", a.SessionTitle(), a.SessionUpdatedAt())
 	}
 }
 

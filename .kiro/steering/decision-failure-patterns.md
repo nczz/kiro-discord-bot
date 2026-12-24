@@ -358,6 +358,26 @@ Regression expectation:
 
 ## Current ACP Protocol Decisions
 
+### Stable ACP v1 Lifecycle Features Are Capability-Gated
+
+Decision:
+
+- Stable optional methods are invoked only when their matching `agentCapabilities.sessionCapabilities` entry is present. The shared transport supports `session/options`, `session/set_title`, and `session/delete`; missing capabilities fail before a wire request.
+- Inactive non-Kiro model discovery sets an options-query intent. Agents advertising `sessionCapabilities.options` receive `session/options`, which does not create a session. Older agents continue through the existing short-lived `session/new` fallback.
+- When options are advertised, an OMP startup model is sent as a validated setup-time `configOptions` entry using the advertised option ID. The setup response must confirm the requested value; an omitted or ignored value fails startup instead of silently persisting the wrong model. Older OMP versions keep the post-handshake `session/set_config_option` path.
+- The client advertises boolean config options because it decodes, snapshots, and sets boolean values. Standard `session_info_update` title and `updatedAt` fields are tracked independently from Kiro V3 vendor metadata.
+
+Rejected alternatives:
+
+- Inferring lifecycle support from agent name, version, or current OMP/Kiro behavior was rejected; ACP adds compatible v1 features through capabilities.
+- Calling `session/options` and silently falling back after an advertised method fails was rejected. A broken advertised contract must fail visibly; fallback is only for agents that omit the capability.
+- Replacing the backward-compatible temporary-session probe was rejected while current Kiro and OMP releases do not advertise stable options.
+
+Verification:
+
+- Unit tests cover capability shapes, request methods, normalized titles, idempotent `-32002` delete, initial option validation, standard metadata set/clear, and boolean capability advertisement.
+- Manager tests prove options-capable model listing never reaches `session/new` and options-capable model startup sends the advertised config ID.
+
 ### Prompt stopReason Is Surfaced, Not Used For Success/Error Reclassification
 
 Decision:

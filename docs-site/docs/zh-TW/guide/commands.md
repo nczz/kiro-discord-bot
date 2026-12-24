@@ -40,7 +40,7 @@
 | --- | --- |
 | `/model` | 顯示目前 model。 |
 | `/model <model-id>` | 切換目前頻道/討論串 agent 的 model。Kiro 可使用 fallback model list；OMP 會從 active ACP session 驗證 model ID。 |
-| `/models` | 列出可用 models。Kiro 可 fallback 到 `kiro-cli`；OMP 的 model catalog 來自 ACP `session/new`，因此需要頻道/討論串 agent 已啟動。 |
+| `/models` | 列出可用 models。Kiro 可 fallback 到 `kiro-cli`；inactive OMP scope 會使用短生命週期 ACP probe。Agent 支援 `session/options` 時不建立 session，舊版 agent 則 fallback 到 temporary session。 |
 | `/agent` | 列出目前頻道/討論串 agent 的可用 modes。 |
 | `/agent <mode-id>` | 切換 agent mode，例如 planner/guide mode 或 active ACP session 回報的 OMP modes。 |
 | `/thinking` | 列出 active ACP session 回報的推理強度。 |

@@ -57,8 +57,9 @@ func TestListModelsMarksCLIDefault(t *testing.T) {
 	}
 }
 
-func TestListModelsOmpStartsOneShotAgent(t *testing.T) {
+func TestListModelsOmpQueriesOptionsWithoutCreatingSession(t *testing.T) {
 	L.Load("en")
+	t.Setenv("FAKE_ACP_SESSION_OPTIONS", "1")
 	m := newEngineTestManager(t, "omp")
 	m.ompPath = fakeACPBinary(t)
 	m.defaultCWD = t.TempDir()
@@ -96,6 +97,7 @@ func TestValidateModelForOmpChannelUsesOneShotAgent(t *testing.T) {
 
 func TestSwitchModelOmpInactiveUsesOneShotValidation(t *testing.T) {
 	L.Load("en")
+	t.Setenv("FAKE_ACP_REQUIRE_INITIAL_MODEL", "1")
 	m := newEngineTestManager(t, "omp")
 	m.ompPath = fakeACPBinary(t)
 	m.defaultCWD = t.TempDir()

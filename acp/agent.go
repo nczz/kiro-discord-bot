@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,10 @@ var ErrAgentProcessExited = errors.New("agent process exited")
 // ErrThinkingLevelUnavailable reports that the active ACP session did not
 // advertise a selectable thought-level config option.
 var ErrThinkingLevelUnavailable = errors.New("thinking level is not available")
+
+// ErrSessionCapabilityUnavailable reports an optional ACP method that the
+// connected agent did not advertise.
+var ErrSessionCapabilityUnavailable = errors.New("ACP session capability is not available")
 
 type kiroSessionInfo struct {
 	Kind            string  `json:"kind"`
@@ -62,9 +67,11 @@ type Agent struct {
 	onPlan       func(PlanState)     // called on plan/todo sessionUpdate
 	onExit       func()              // called when child process exits unexpectedly
 
-	contextUsage   float64     // latest context usage percentage from metadata
-	turnMetrics    TurnMetrics // per-turn metrics from latest metadata
-	lastStopReason string      // stopReason from the most recent prompt result
+	contextUsage     float64     // latest context usage percentage from metadata
+	turnMetrics      TurnMetrics // per-turn metrics from latest metadata
+	lastStopReason   string      // stopReason from the most recent prompt result
+	sessionTitle     string      // latest standard session_info_update title
+	sessionUpdatedAt string      // latest standard session_info_update timestamp
 
 	notificationSeq                 uint64 // increments on metadata/compaction status notifications
 	lastContextMetadataNotification uint64
@@ -79,7 +86,7 @@ type Agent struct {
 	initResult    *InitializeResult
 	sessResult    *SessionNewResult
 	sessionLoaded bool
-	sessionReuse  string         // "", "load", "resume", or "new"
+	sessionReuse  string         // "", "options", "load", "resume", or "new"
 	dialect       Dialect        // which ACP backend this agent drives
 	profile       dialectProfile // dialect-specific behavior; set in StartAgent
 	stopOnce      sync.Once
@@ -91,19 +98,20 @@ type Agent struct {
 
 // AgentOptions configures how an agent is spawned.
 type AgentOptions struct {
-	MaxBuffer       int             // scanner buffer upper limit (bytes); 0 = 64 MiB
-	Dialect         Dialect         // ACP backend dialect; zero value = DialectKiro
-	Agent           string          // --agent flag; empty = kiro default
-	TrustAllTools   bool            // --trust-all-tools; default true
-	TrustTools      string          // Kiro V2 --trust-tools launch allowlist; never grants client-side approval
-	KiroAgentEngine KiroAgentEngine // Kiro ACP harness; zero value = v2
-	InitialModel    string          // preflight-only initial model; normal starts use StartAgent model
-	BotName         string          // clientInfo.name
-	BotVersion      string          // clientInfo.version
-	LoadSessionID   string          // if non-empty, use session/load instead of session/new
-	SessionDir      string          // optional agent session storage directory when supported by dialect
-	Env             []string
-	MCPServers      []MCPServerConfig
+	MaxBuffer           int             // scanner buffer upper limit (bytes); 0 = 64 MiB
+	Dialect             Dialect         // ACP backend dialect; zero value = DialectKiro
+	Agent               string          // --agent flag; empty = kiro default
+	TrustAllTools       bool            // --trust-all-tools; default true
+	TrustTools          string          // Kiro V2 --trust-tools launch allowlist; never grants client-side approval
+	KiroAgentEngine     KiroAgentEngine // Kiro ACP harness; zero value = v2
+	InitialModel        string          // preflight-only initial model; normal starts use StartAgent model
+	BotName             string          // clientInfo.name
+	BotVersion          string          // clientInfo.version
+	LoadSessionID       string          // if non-empty, use session/load instead of session/new
+	QuerySessionOptions bool            // query session/options instead of creating a session when supported
+	SessionDir          string          // optional agent session storage directory when supported by dialect
+	Env                 []string
+	MCPServers          []MCPServerConfig
 }
 
 // MCPServerConfig is passed to ACP session/new and session/load.
@@ -243,28 +251,7 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 	}()
 
 	// Handshake: initialize
-	initParams := map[string]interface{}{
-		"protocolVersion": ClientProtocolVersion,
-		"clientCapabilities": map[string]interface{}{
-			"fs":       map[string]interface{}{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-	}
-	if opts.BotName != "" || opts.BotVersion != "" {
-		name := opts.BotName
-		if name == "" {
-			name = "kiro-discord-bot"
-		}
-		version := opts.BotVersion
-		if version == "" {
-			version = "unknown"
-		}
-		initParams["clientInfo"] = map[string]string{
-			"name":    name,
-			"version": version,
-		}
-	}
-	initRaw, err := a.transport.Send(MethodInitialize, initParams)
+	initRaw, err := a.transport.Send(MethodInitialize, initializeParams(opts))
 	if err != nil {
 		a.Kill()
 		return nil, a.wrapHandshakeError("initialize", err)
@@ -279,9 +266,28 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 	}
 	log.Printf("[agent:%s] pid=%d protocol=%v agent=%s version=%s", name, cmd.Process.Pid, initResp.ProtocolVersion, a.Dialect(), version)
 
+	if opts.QuerySessionOptions && a.SupportsSessionOptions() {
+		optionsResult, optionsErr := a.QuerySessionOptions(cwd, "")
+		if optionsErr != nil {
+			a.Kill()
+			return nil, a.wrapHandshakeError("session/options", optionsErr)
+		}
+		a.installSessionResult(*optionsResult)
+		a.sessionReuse = "options"
+		a.mu.Lock()
+		if a.state != "stopped" {
+			a.state = "idle"
+		}
+		a.mu.Unlock()
+		log.Printf("[agent:%s] queried session options", name)
+		return a, nil
+	}
+
 	// Handshake: session setup — try reuse if requested, fallback to session/new.
 	var sessResp SessionNewResult
+	var initialModel InitialSessionConfigOption
 	sessionReused := false
+	initialModelConfigured := false
 	if opts.LoadSessionID != "" {
 		if a.SupportsLoadSession() {
 			loadRaw, loadErr := a.transport.Send(MethodLoadSession, sessionParams(cwd, opts.LoadSessionID, opts.MCPServers))
@@ -321,6 +327,21 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 	}
 	if opts.LoadSessionID == "" || !sessionReused {
 		params := sessionParams(cwd, "", opts.MCPServers)
+		if opts.Dialect == DialectOmp && strings.TrimSpace(model) != "" && a.SupportsSessionOptions() {
+			optionsResult, optionsErr := a.QuerySessionOptions(cwd, "")
+			if optionsErr != nil {
+				a.Kill()
+				return nil, a.wrapHandshakeError("session/options", optionsErr)
+			}
+			selectedModel, optionErr := initialSelectConfigOption(optionsResult.ConfigOptions, "model", model)
+			if optionErr != nil {
+				a.Kill()
+				return nil, a.wrapHandshakeError("initial model", optionErr)
+			}
+			initialModel = selectedModel
+			params["configOptions"] = []InitialSessionConfigOption{initialModel}
+			initialModelConfigured = true
+		}
 		if prof.prepareNewSession != nil {
 			prof.prepareNewSession(params, model, opts)
 		}
@@ -332,10 +353,16 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 		if r := prof.parseSession(sessRaw); r != nil {
 			sessResp = *r
 		}
+		if initialModelConfigured {
+			if verifyErr := verifyInitialConfigOption(sessResp.ConfigOptions, initialModel); verifyErr != nil {
+				a.Kill()
+				return nil, a.wrapHandshakeError("initial model result", verifyErr)
+			}
+		}
 		a.sessionReuse = "new"
 	}
 	a.installSessionResult(sessResp)
-	if opts.Dialect == DialectOmp && strings.TrimSpace(model) != "" {
+	if opts.Dialect == DialectOmp && strings.TrimSpace(model) != "" && !initialModelConfigured {
 		if err := prof.setModel(a, model); err != nil {
 			a.Kill()
 			return nil, a.wrapHandshakeError("session/set_config_option model", err)
@@ -350,6 +377,72 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 
 	log.Printf("[agent:%s] session=%s", name, a.SessionID)
 	return a, nil
+}
+
+func initializeParams(opts AgentOptions) map[string]interface{} {
+	params := map[string]interface{}{
+		"protocolVersion": ClientProtocolVersion,
+		"clientCapabilities": map[string]interface{}{
+			"fs":       map[string]interface{}{"readTextFile": false, "writeTextFile": false},
+			"terminal": false,
+			"session": map[string]interface{}{
+				"configOptions": map[string]interface{}{
+					"boolean": map[string]interface{}{},
+				},
+			},
+		},
+	}
+	if opts.BotName == "" && opts.BotVersion == "" {
+		return params
+	}
+	name := opts.BotName
+	if name == "" {
+		name = "kiro-discord-bot"
+	}
+	version := opts.BotVersion
+	if version == "" {
+		version = "unknown"
+	}
+	params["clientInfo"] = map[string]string{"name": name, "version": version}
+	return params
+}
+
+func initialSelectConfigOption(options []SessionConfigOption, category, value string) (InitialSessionConfigOption, error) {
+	value = strings.TrimSpace(value)
+	for _, option := range options {
+		optionCategory := option.Category
+		if optionCategory == "" {
+			optionCategory = option.ID
+		}
+		if optionCategory != category || option.Type != "select" {
+			continue
+		}
+		for _, candidate := range option.SelectValues() {
+			if candidate.Value == value {
+				return InitialSessionConfigOption{ConfigID: option.ID, Value: value}, nil
+			}
+		}
+		return InitialSessionConfigOption{}, fmt.Errorf("%s value %q is not advertised", category, value)
+	}
+	return InitialSessionConfigOption{}, fmt.Errorf("%w: %s config option", ErrSessionCapabilityUnavailable, category)
+}
+
+func verifyInitialConfigOption(options []SessionConfigOption, requested InitialSessionConfigOption) error {
+	requestedValue, ok := requested.Value.(string)
+	if !ok {
+		return fmt.Errorf("unsupported initial config option value type %T", requested.Value)
+	}
+	for _, option := range options {
+		if option.ID != requested.ConfigID {
+			continue
+		}
+		currentValue, currentOK := option.CurrentValue.(string)
+		if !currentOK || currentValue != requestedValue {
+			return fmt.Errorf("agent kept %s=%v instead of requested %q", requested.ConfigID, option.CurrentValue, requestedValue)
+		}
+		return nil
+	}
+	return fmt.Errorf("agent omitted requested config option %q from setup response", requested.ConfigID)
 }
 
 func permissionRequestResult(opts AgentOptions, params json.RawMessage) interface{} {
@@ -697,7 +790,8 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 				Text string `json:"text"`
 			} `json:"content,omitempty"`
 			ToolCallID        string                 `json:"toolCallId,omitempty"`
-			Title             string                 `json:"title,omitempty"`
+			Title             json.RawMessage        `json:"title,omitempty"`
+			UpdatedAt         json.RawMessage        `json:"updatedAt,omitempty"`
 			Kind              string                 `json:"kind,omitempty"`
 			Status            string                 `json:"status,omitempty"`
 			RawInput          map[string]interface{} `json:"rawInput,omitempty"`
@@ -734,6 +828,7 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 		return
 
 	case UpdateSessionInfo:
+		a.applyStandardSessionInfo(notif.Update.Title, notif.Update.UpdatedAt)
 		a.applyKiroSessionInfo(notif.Update.Meta.Kiro)
 		return
 
@@ -799,7 +894,7 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 	case UpdateToolCall:
 		evt := ToolCallEvent{
 			ToolCallID: notif.Update.ToolCallID,
-			Title:      notif.Update.Title,
+			Title:      rawJSONString(notif.Update.Title),
 			Kind:       notif.Update.Kind,
 			RawInput:   notif.Update.RawInput,
 			Locations:  notif.Update.Locations,
@@ -824,7 +919,7 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 		}
 		evt := ToolCallEvent{
 			ToolCallID: notif.Update.ToolCallID,
-			Title:      notif.Update.Title,
+			Title:      rawJSONString(notif.Update.Title),
 			Kind:       notif.Update.Kind,
 			Status:     notif.Update.Status,
 			RawInput:   notif.Update.RawInput,
@@ -866,6 +961,47 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 			cb(state)
 		}
 	}
+}
+
+func rawJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func nullableJSONString(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", true
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return "", false
+	}
+	return value, true
+}
+
+func (a *Agent) applyStandardSessionInfo(titleRaw, updatedAtRaw json.RawMessage) {
+	title, titleSet := nullableJSONString(titleRaw)
+	updatedAt, updatedAtSet := nullableJSONString(updatedAtRaw)
+	if !titleSet && !updatedAtSet {
+		return
+	}
+	a.mu.Lock()
+	if titleSet {
+		a.sessionTitle = title
+	}
+	if updatedAtSet {
+		a.sessionUpdatedAt = updatedAt
+	}
+	a.mu.Unlock()
 }
 
 func (a *Agent) applyKiroSessionInfo(info kiroSessionInfo) {
@@ -1122,7 +1258,7 @@ func (a *Agent) AvailableCommands() []AvailableCommand {
 }
 
 // SessionReuseMethod returns how the current ACP session was established:
-// "load", "resume", "new", or "" for agents constructed directly in tests.
+// "options", "load", "resume", "new", or "" for agents constructed directly in tests.
 func (a *Agent) SessionReuseMethod() string {
 	return a.sessionReuse
 }
@@ -1179,6 +1315,22 @@ func (a *Agent) SupportsListSessions() bool {
 // unstable in ACP v1.
 func (a *Agent) SupportsForkSession() bool {
 	return a.SupportsSessionCapability("fork")
+}
+
+// SupportsSessionOptions reports whether session/options and setup-time config
+// values are advertised.
+func (a *Agent) SupportsSessionOptions() bool {
+	return a.SupportsSessionCapability("options")
+}
+
+// SupportsDeleteSession reports whether session/delete is advertised.
+func (a *Agent) SupportsDeleteSession() bool {
+	return a.SupportsSessionCapability("delete")
+}
+
+// SupportsSessionTitle reports whether session/set_title is advertised.
+func (a *Agent) SupportsSessionTitle() bool {
+	return a.SupportsSessionCapability("title")
 }
 
 // MCPReadyServers returns MCP servers reported as initialized by the agent.
@@ -1598,10 +1750,91 @@ func (a *Agent) IsBusy() bool {
 	return a.state == "working"
 }
 
+// QuerySessionOptions returns the config snapshot a session would start with
+// without creating or resuming it.
+func (a *Agent) QuerySessionOptions(cwd, sessionID string) (*SessionNewResult, error) {
+	if !a.SupportsSessionOptions() {
+		return nil, fmt.Errorf("%w: options", ErrSessionCapabilityUnavailable)
+	}
+	if !filepath.IsAbs(cwd) {
+		return nil, errors.New("session options cwd must be absolute")
+	}
+	params := map[string]interface{}{"cwd": cwd}
+	if sessionID != "" {
+		if !a.SupportsLoadSession() && !a.SupportsResumeSession() {
+			return nil, fmt.Errorf("%w: options for existing session", ErrSessionCapabilityUnavailable)
+		}
+		params["sessionId"] = sessionID
+	}
+	raw, err := a.transport.Send(MethodSessionOptions, params)
+	if err != nil {
+		return nil, err
+	}
+	result := a.activeProfile().parseSession(raw)
+	if result == nil {
+		return &SessionNewResult{}, nil
+	}
+	return result, nil
+}
+
+// SetSessionTitle updates an active or inactive session title when advertised
+// and returns the normalized title stored by the agent.
+func (a *Agent) SetSessionTitle(sessionID, title string) (string, error) {
+	if !a.SupportsSessionTitle() {
+		return "", fmt.Errorf("%w: title", ErrSessionCapabilityUnavailable)
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return "", errors.New("session id is empty")
+	}
+	if strings.TrimSpace(title) == "" {
+		return "", errors.New("session title is empty")
+	}
+	raw, err := a.transport.Send(MethodSetSessionTitle, map[string]string{
+		"sessionId": sessionID,
+		"title":     title,
+	})
+	if err != nil {
+		return "", err
+	}
+	var result SetSessionTitleResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	if result.Title == "" {
+		return "", errors.New("agent returned an empty session title")
+	}
+	if sessionID == a.SessionID {
+		a.mu.Lock()
+		a.sessionTitle = result.Title
+		a.mu.Unlock()
+	}
+	return result.Title, nil
+}
+
+// DeleteSession removes a session from agent history when advertised. ACP
+// treats resource-not-found as an idempotent successful delete.
+func (a *Agent) DeleteSession(sessionID string) error {
+	if !a.SupportsDeleteSession() {
+		return fmt.Errorf("%w: delete", ErrSessionCapabilityUnavailable)
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("session id is empty")
+	}
+	_, err := a.transport.Send(MethodDeleteSession, map[string]string{"sessionId": sessionID})
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == -32002 {
+		return nil
+	}
+	return err
+}
+
 // CloseSession asks the agent to close the current ACP session when supported.
 func (a *Agent) CloseSession() error {
 	if a.SessionID == "" {
 		return nil
+	}
+	if !a.SupportsCloseSession() {
+		return fmt.Errorf("%w: close", ErrSessionCapabilityUnavailable)
 	}
 	_, err := a.transport.Send(MethodCloseSession, map[string]string{"sessionId": a.SessionID})
 	return err
@@ -1609,6 +1842,9 @@ func (a *Agent) CloseSession() error {
 
 // ListSessions returns sessions known to the current ACP agent when supported.
 func (a *Agent) ListSessions(cursor string) ([]SessionInfo, string, error) {
+	if !a.SupportsListSessions() {
+		return nil, "", fmt.Errorf("%w: list", ErrSessionCapabilityUnavailable)
+	}
 	params := map[string]string{}
 	if cursor != "" {
 		params["cursor"] = cursor
@@ -1763,6 +1999,21 @@ func (a *Agent) TurnMetrics() TurnMetrics {
 	metrics := a.turnMetrics
 	metrics.MeteringUsage = append([]MeteringItem(nil), metrics.MeteringUsage...)
 	return metrics
+}
+
+// SessionTitle returns the latest title reported by standard session metadata.
+func (a *Agent) SessionTitle() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessionTitle
+}
+
+// SessionUpdatedAt returns the latest updatedAt timestamp reported by standard
+// session metadata.
+func (a *Agent) SessionUpdatedAt() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessionUpdatedAt
 }
 
 // StopReason returns the stopReason from the most recent completed prompt turn

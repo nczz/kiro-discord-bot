@@ -2799,7 +2799,9 @@ func (m *Manager) modelsFromOneShotAgent(name string, dialect acp.Dialect, binar
 	if err := m.reserveTempAgentSlot(name); err != nil {
 		return nil, "", err
 	}
-	agent, err := acp.StartAgent(name, binary, cwd, "", m.preflightAgentOptionsFor(dialect))
+	opts := m.preflightAgentOptionsFor(dialect)
+	opts.QuerySessionOptions = true
+	agent, err := acp.StartAgent(name, binary, cwd, "", opts)
 	if err != nil {
 		m.releaseTempAgentSlot()
 		return nil, "", fmt.Errorf("list %s models: %w", dialect.String(), err)

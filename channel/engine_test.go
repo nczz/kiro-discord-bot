@@ -170,13 +170,66 @@ func main() {
 				"protocolVersion": 1,
 				"agentInfo": map[string]string{"name": "fake-acp", "version": "test"},
 			}
+			if os.Getenv("FAKE_ACP_SESSION_OPTIONS") != "" || os.Getenv("FAKE_ACP_REQUIRE_INITIAL_MODEL") != "" {
+				result["agentCapabilities"] = map[string]any{
+					"sessionCapabilities": map[string]any{"options": map[string]any{}},
+				}
+			}
+		case "session/options":
+			result = map[string]any{
+				"configOptions": []map[string]any{
+					{
+						"id":             "runtime-model",
+						"category":       "model",
+						"type":           "select",
+						"currentValue":   "openai-codex/gpt-5.5",
+						"options": []map[string]string{
+							{"value": "openai-codex/gpt-5", "name": "GPT-5", "description": "Fast model"},
+							{"value": "openai-codex/gpt-5.5", "name": "GPT-5.5", "description": "Smart model"},
+						},
+					},
+				},
+			}
 		case "session/new", "session/load":
+			if os.Getenv("FAKE_ACP_SESSION_OPTIONS") != "" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id": req["id"],
+					"error": map[string]any{"code": -32603, "message": "session creation forbidden during options probe"},
+				})
+				continue
+			}
+			currentModel := "openai-codex/gpt-5.5"
+			if os.Getenv("FAKE_ACP_REQUIRE_INITIAL_MODEL") != "" && method == "session/new" {
+				params, _ := req["params"].(map[string]any)
+				configOptions, _ := params["configOptions"].([]any)
+				if len(configOptions) != 1 {
+					_ = enc.Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id": req["id"],
+						"error": map[string]any{"code": -32602, "message": "initial model config missing"},
+					})
+					continue
+				}
+				initial, _ := configOptions[0].(map[string]any)
+				if configID, _ := initial["configId"].(string); configID != "runtime-model" {
+					_ = enc.Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id": req["id"],
+						"error": map[string]any{"code": -32602, "message": "wrong initial model config id"},
+					})
+					continue
+				}
+				currentModel, _ = initial["value"].(string)
+			}
 			result = map[string]any{
 				"sessionId": "sid-test",
 				"configOptions": []map[string]any{
 					{
-						"category":     "model",
-						"currentValue": "openai-codex/gpt-5.5",
+						"id":             "runtime-model",
+						"category":       "model",
+						"type":           "select",
+						"currentValue":   currentModel,
 						"options": []map[string]string{
 							{"value": "openai-codex/gpt-5", "name": "GPT-5", "description": "Fast model"},
 							{"value": "openai-codex/gpt-5.5", "name": "GPT-5.5", "description": "Smart model"},

@@ -40,7 +40,7 @@ In `folded` mode, streamed ACP thought chunks are reconstructed into a bounded r
 | --- | --- |
 | `/model` | Show the current model. |
 | `/model <model-id>` | Switch the model for the current channel/thread agent. Kiro can use its fallback model list; OMP validates model IDs from the active ACP session. |
-| `/models` | List available models. Kiro can fall back to `kiro-cli`; OMP requires the channel/thread agent to be running because models come from ACP `session/new`. |
+| `/models` | List available models. Kiro can fall back to `kiro-cli`; for an inactive OMP scope the bot uses a short-lived ACP probe. Agents with `session/options` are queried without creating a session; older agents fall back to a temporary session. |
 | `/agent` | List available modes for the current channel/thread agent. |
 | `/agent <mode-id>` | Switch agent mode, such as planner/guide modes or OMP modes advertised by the active ACP session. |
 | `/thinking` | List the reasoning-effort levels advertised by the active ACP session. |

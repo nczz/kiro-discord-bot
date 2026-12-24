@@ -10,6 +10,9 @@ const (
 	MethodResumeSession     = "session/resume"
 	MethodListSessions      = "session/list"
 	MethodCloseSession      = "session/close"
+	MethodSessionOptions    = "session/options"
+	MethodDeleteSession     = "session/delete"
+	MethodSetSessionTitle   = "session/set_title"
 	MethodPrompt            = "session/prompt"
 	MethodCancel            = "session/cancel"
 	MethodSetModel          = "session/set_model"
@@ -156,9 +159,25 @@ type AvailableCommandInput struct {
 
 // SessionInfo describes a resumable/listed ACP session.
 type SessionInfo struct {
-	SessionID string `json:"sessionId"`
-	CWD       string `json:"cwd,omitempty"`
-	Title     string `json:"title,omitempty"`
+	SessionID             string   `json:"sessionId"`
+	CWD                   string   `json:"cwd,omitempty"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	Title                 string   `json:"title,omitempty"`
+	UpdatedAt             string   `json:"updatedAt,omitempty"`
+}
+
+// InitialSessionConfigOption is a config value applied atomically during
+// session setup when the agent advertises sessionCapabilities.options.
+type InitialSessionConfigOption struct {
+	ConfigID string      `json:"configId"`
+	Type     string      `json:"type,omitempty"`
+	Value    interface{} `json:"value"`
+}
+
+// SetSessionTitleResult reports the title stored by the agent after optional
+// normalization.
+type SetSessionTitleResult struct {
+	Title string `json:"title"`
 }
 
 // ListSessionsResult holds the response from session/list.

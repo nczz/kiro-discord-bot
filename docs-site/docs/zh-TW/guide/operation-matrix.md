@@ -16,7 +16,7 @@
 | Command | Channel | Thread | Inactive Kiro | Inactive OMP |
 | --- | --- | --- | --- | --- |
 | `/engine` | 顯示或切換 channel engine。 | 顯示或切換 thread override。 | Kiro 啟用時可用。 | OMP 啟用時可用。 |
-| `/models` | 列出 channel agent models。 | 列出 thread agent models。 | fallback 到 `kiro-cli chat --list-models`。 | 需要 active ACP session，因為 models 來自 `session/new`。 |
+| `/models` | 列出 channel agent models。 | 列出 thread agent models。 | fallback 到 `kiro-cli chat --list-models`。 | 使用 active catalog 或短生命週期 ACP probe；agent 回報支援時以 `session/options` 避免建立 session。 |
 | `/model <id>` | 盡可能動態切換 channel model，否則 restart。 | 用指定 model respawn thread agent。 | 透過 Kiro CLI fallback 驗證。 | 透過 active ACP session 驗證。 |
 | `/agent` | 列出 channel agent modes。 | 列出 thread agent modes。 | 需要 active session。 | 需要 active session。 |
 | `/agent <id>` | 切換 channel agent mode。 | 切換 thread agent mode。 | 使用 ACP `session/set_mode`。 | 使用 ACP `session/set_mode`。 |

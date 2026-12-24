@@ -336,6 +336,138 @@ func TestSetThinkingLevelUsesAdvertisedCategoryAndValidatesChoices(t *testing.T)
 	}
 }
 
+func TestQuerySessionOptionsUsesCapabilityGatedStandardMethod(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		transport: tr,
+		profile:   ompProfile(),
+		initResult: &InitializeResult{AgentCapabilities: &AgentCapabilities{
+			SessionCapabilities: map[string]interface{}{"options": map[string]interface{}{}},
+		}},
+	}
+	done := make(chan struct {
+		result *SessionNewResult
+		err    error
+	}, 1)
+	go func() {
+		result, err := a.QuerySessionOptions("/tmp/project", "")
+		done <- struct {
+			result *SessionNewResult
+			err    error
+		}{result: result, err: err}
+	}()
+	waitForWrittenRequest(t, out)
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json: %v", err)
+	}
+	if req.Method != MethodSessionOptions || req.Params["cwd"] != "/tmp/project" {
+		t.Fatalf("session options request = %+v", req)
+	}
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"runtime-model","category":"model","type":"select","currentValue":"model-a","options":[{"value":"model-a","name":"A"}]}]}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("QuerySessionOptions: %v", got.err)
+		}
+		if got.result == nil || got.result.Models == nil || got.result.Models.CurrentModelID != "model-a" {
+			t.Fatalf("session options result = %+v", got.result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("QuerySessionOptions did not finish")
+	}
+}
+
+func TestSetSessionTitleUsesNormalizedResponse(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		SessionID: "sid-title",
+		transport: tr,
+		initResult: &InitializeResult{AgentCapabilities: &AgentCapabilities{
+			SessionCapabilities: map[string]interface{}{"title": map[string]interface{}{}},
+		}},
+	}
+	done := make(chan struct {
+		title string
+		err   error
+	}, 1)
+	go func() {
+		title, err := a.SetSessionTitle("sid-title", "  New title  ")
+		done <- struct {
+			title string
+			err   error
+		}{title: title, err: err}
+	}()
+	waitForWrittenRequest(t, out)
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json: %v", err)
+	}
+	if req.Method != MethodSetSessionTitle || req.Params["sessionId"] != "sid-title" {
+		t.Fatalf("set title request = %+v", req)
+	}
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"title":"New title"}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || got.title != "New title" {
+			t.Fatalf("SetSessionTitle = %q, %v", got.title, got.err)
+		}
+		if a.SessionTitle() != "New title" {
+			t.Fatalf("cached title = %q", a.SessionTitle())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetSessionTitle did not finish")
+	}
+}
+
+func TestDeleteSessionTreatsResourceNotFoundAsSuccess(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		transport: tr,
+		initResult: &InitializeResult{AgentCapabilities: &AgentCapabilities{
+			SessionCapabilities: map[string]interface{}{"delete": map[string]interface{}{}},
+		}},
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.DeleteSession("sid-deleted") }()
+	waitForWrittenRequest(t, out)
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json: %v", err)
+	}
+	if req.Method != MethodDeleteSession || req.Params["sessionId"] != "sid-deleted" {
+		t.Fatalf("delete request = %+v", req)
+	}
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Resource not found"}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	if err := waitSetModeResult(t, done); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+}
+
 func TestKiroV3CompactRequiresAdvertisedExtensionAndWaitsForMetrics(t *testing.T) {
 	unsupported := &Agent{profile: kiroV3Profile()}
 	if _, err := unsupported.Compact(context.Background(), nil); !errors.Is(err, ErrKiroExtensionNotAdvertised) {

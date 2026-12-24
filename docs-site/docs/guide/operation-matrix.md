@@ -16,7 +16,7 @@ Use this matrix before releasing changes that affect agent engines, Discord comm
 | Command | Channel | Thread | Inactive Kiro | Inactive OMP |
 | --- | --- | --- | --- | --- |
 | `/engine` | Shows or switches channel engine. | Shows or switches thread override. | Works if Kiro is enabled. | Works if OMP is enabled. |
-| `/models` | Lists channel agent models. | Lists thread agent models. | Falls back to `kiro-cli chat --list-models`. | Requires an active ACP session because models come from `session/new`. |
+| `/models` | Lists channel agent models. | Lists thread agent models. | Falls back to `kiro-cli chat --list-models`. | Uses the active catalog or a short-lived ACP probe; `session/options` avoids creating a session when advertised. |
 | `/model <id>` | Switches channel model dynamically when possible, otherwise restarts. | Respawns thread agent with the model. | Validates through Kiro CLI fallback. | Validates through the active ACP session. |
 | `/agent` | Lists channel agent modes. | Lists thread agent modes. | Requires active session. | Requires active session. |
 | `/agent <id>` | Switches channel agent mode. | Switches thread agent mode. | Uses ACP `session/set_mode`. | Uses ACP `session/set_mode`. |
