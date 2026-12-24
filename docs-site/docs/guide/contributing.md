@@ -40,6 +40,8 @@ scripts/release-preflight.sh
 
 The release preflight should pass before version bumps and GitHub releases unless a maintainer explicitly accepts a documented exception.
 
+When changing an ACP adapter or validating a new Kiro/OMP release, update the minimum/latest-validated table in [Agent Engines](agent-engines.md) and [Installation](installation.md) in the same commit. Raising a minimum requires a concrete launch or protocol dependency. Raising the latest-validated version requires a real-runtime smoke using that exact binary; a version string or successful `--version` command is not sufficient evidence.
+
 ## Development Rules
 
 Keep behavior changes aligned with tests and docs. If you change a command, environment variable, MCP tool, audit event, usage attribution rule, deployment script, or release flow, update the docs-site page that owns that behavior.

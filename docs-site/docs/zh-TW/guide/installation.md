@@ -47,6 +47,22 @@ omp update
 
 更新任一 CLI 後請重啟 bot，讓 ACP preflight 與後續 agent sessions 使用新的 binary。
 
+### 支援的 Engine 版本
+
+支援範圍採明確且保守的政策：
+
+| Engine path | 最低支援版本 | 最新驗證版本 | 狀態 |
+| --- | --- | --- | --- |
+| Kiro V2 | `2.36.0` | `3.14.0` | 預設 production path。最低版本取自 Kiro 開始提供本專案所使用的 `acp --agent-engine` selector。 |
+| Kiro V3 | `3.14.0` | `3.14.0` | Opt-in。較舊 V3 不宣告支援，因為 adapter 依賴目前的 V3 ACP authentication、config-option、metrics 與 extension contracts。 |
+| OMP | `16.1.23` | `19.8.14` | Opt-in。最低版本是歷史 adapter baseline；最新驗證版本已通過目前的真實 runtime smoke。 |
+
+Upstream 證據：Kiro 在 [CLI 2.36.0](https://kiro.dev/changelog/cli/2-36/) 加入 ACP engine selector；OMP 有 [16.1.23 baseline](https://github.com/can1357/oh-my-pi/releases/tag/v16.1.23) 與 [19.8.14 最新驗證版本](https://github.com/can1357/oh-my-pi/releases/tag/v19.8.14) 的 release artifacts。
+
+上述版本最後驗證日期為 2026-12-24。「最新驗證版本」是驗證證據，不是永久上限；任何更新版本都必須先通過 preflight 與 release smoke，才能 rollout 到 production。支援區間內的中間版本預期維持相同 ACP v1 contract，但 CI 不會逐一執行所有 patch。低於文件最低版本者不受支援，部署 bot 前應先升級。
+
+Bot 不會依 CLI version string 選擇行為；真正的 gate 是實際 binary 必須能以指定 adapter 啟動、協商 ACP v1、完成 prompt 並通過 `/doctor`。詳細相容性與 fallback 行為見 [Agent Engines](agent-engines.md)。
+
 ### 建議 Engine 路徑
 
 | 路徑 | 適合情境 | 注意事項 |

@@ -49,6 +49,7 @@ Before tagging:
 
 For agent-engine architecture changes, also confirm:
 
+- Record `kiro-cli --version` and `omp --version` for every enabled engine. Compare them with the support table in [Agent Engines](agent-engines.md); upgrade versions below the minimum and run real-runtime smoke for versions above the latest validated baseline.
 - Kiro-only upgrades require no new environment variables.
 - OMP remains opt-in and is documented as requiring an installed and authenticated `omp` binary.
 - `AGENT_ENGINE` defaults to `kiro`, and `AGENT_ENGINES_ENABLED` controls only allowed `/engine` switches.

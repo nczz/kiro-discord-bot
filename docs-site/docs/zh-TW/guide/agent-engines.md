@@ -30,6 +30,16 @@ Kiro CLI 是預設 engine，也是新部署最建議從這裡開始的路徑。�
 
 Kiro-only 部署請讓 OMP 保持停用。既有安裝會維持保守的 Kiro V2 adapter，除非明確選擇 V3。
 
+### 版本支援政策
+
+| Adapter | 最低支援版本 | 最新驗證版本 | Rollout 原則 |
+| --- | --- | --- | --- |
+| Kiro V2 | `2.36.0` | `3.14.0` | 預設。部署此 bot 版本前必須先升級更舊的 CLI。 |
+| Kiro V3 | `3.14.0` | `3.14.0` | Opt-in，目前只對當前 baseline 宣告已驗證。 |
+| OMP | `16.1.23` | `19.8.14` | Opt-in；更舊版本不受支援。 |
+
+最後驗證日期：2026-12-24。最低版本是支援邊界，不是 runtime semver gate。Bot 透過 capability negotiation 與真實 preflight 判定，而不是依 version string 啟用行為。最低與最新驗證版本之間的 releases 預期維持 ACP v1 contract，但不逐版保證；高於最新驗證版本者，production rollout 前必須完成相同的 Kiro V2、Kiro V3 或 OMP 真實 runtime smoke。
+
 ### Kiro V2 與 V3 harness
 
 Kiro V2 與 V3 harness 都協商 ACP protocol version 1。因此 bot 透過 `KIRO_AGENT_ENGINE` 選擇專用 adapter，不會從 protocol response 猜測 generation。

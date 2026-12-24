@@ -40,6 +40,8 @@ scripts/release-preflight.sh
 
 除非 maintainer 明確接受並記錄例外，升版與 GitHub release 前 release preflight 應通過。
 
+修改 ACP adapter 或驗證新的 Kiro/OMP release 時，必須在同一個 commit 更新 [Agent Engines](agent-engines.md) 與 [Installation](installation.md) 的最低／最新驗證版本表。提高最低版本必須有具體 launch 或 protocol dependency；提高最新驗證版本必須用該 exact binary 完成真實 runtime smoke，只有 version string 或成功執行 `--version` 不算驗證證據。
+
 ## 開發規則
 
 行為改動要同步測試與文件。只要改到 command、environment variable、MCP tool、audit event、usage attribution rule、deployment script 或 release flow，就要更新 docs-site 中負責該行為的頁面。

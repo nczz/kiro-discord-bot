@@ -11,7 +11,7 @@ This file is a short agent-friendly checklist. The canonical installation guide 
    uname -m
    ```
 
-2. Confirm at least one ACP engine exists and is authenticated. Kiro is the default:
+2. Confirm at least one supported ACP engine exists and is authenticated. Check the canonical [version support table][agent-engines] before deployment; versions below its minimum are unsupported, and versions above its latest validated baseline require real-runtime smoke. Kiro is the default:
 
    ```bash
    which kiro-cli

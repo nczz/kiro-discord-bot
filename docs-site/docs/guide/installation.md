@@ -47,6 +47,22 @@ omp update
 
 Restart the bot after updating either CLI so ACP preflight and future agent sessions use the new binary.
 
+### Supported Engine Versions
+
+The support window is explicit and conservative:
+
+| Engine path | Minimum supported | Latest validated | Status |
+| --- | --- | --- | --- |
+| Kiro V2 | `2.36.0` | `3.14.0` | Default production path. The minimum is where Kiro introduced the `acp --agent-engine` selector used by the bot. |
+| Kiro V3 | `3.14.0` | `3.14.0` | Opt-in. Older V3 releases are not claimed as supported because this adapter depends on the current V3 ACP authentication, config-option, metrics, and extension contracts. |
+| OMP | `16.1.23` | `19.8.14` | Opt-in. The minimum is the historical adapter baseline; the latest validated release passed the current real-runtime smoke. |
+
+Upstream evidence: Kiro introduced the ACP engine selector in [CLI 2.36.0](https://kiro.dev/changelog/cli/2-36/); OMP release artifacts exist for the [16.1.23 baseline](https://github.com/can1357/oh-my-pi/releases/tag/v16.1.23) and [19.8.14 validated release](https://github.com/can1357/oh-my-pi/releases/tag/v19.8.14).
+
+These versions were last validated on 2026-12-24. “Latest validated” is evidence, not a permanent upper bound: a newer release must pass preflight and the release smoke before production rollout. Intermediate versions inside a window are expected to preserve the same ACP v1 contract, but every patch is not exercised in CI. Versions below the documented minimum are unsupported and should be upgraded before deploying the bot.
+
+The bot deliberately does not select behavior from a CLI version string. The actual gate is the real binary: it must start with the configured adapter, negotiate ACP v1, complete a prompt, and pass `/doctor`. See [Agent Engines](agent-engines.md) for detailed compatibility and fallback behavior.
+
 ### Recommended Engine Paths
 
 | Path | Use when | Notes |

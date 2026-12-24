@@ -43,6 +43,7 @@ Tag 前確認：
 
 若這次包含 agent-engine 架構變更，也要確認：
 
+- 記錄每個 enabled engine 的 `kiro-cli --version` 與 `omp --version`，並對照 [Agent Engines](agent-engines.md) 的支援表；低於最低版本者先升級，高於最新驗證 baseline 者先跑真實 runtime smoke。
 - Kiro-only 升級不需要新增環境變數。
 - OMP 仍是 opt-in，並明確記載需要先安裝且認證 `omp` binary。
 - `AGENT_ENGINE` 預設為 `kiro`，`AGENT_ENGINES_ENABLED` 只控制 `/engine` 可切換的清單。

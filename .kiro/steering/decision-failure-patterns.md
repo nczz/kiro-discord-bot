@@ -358,6 +358,26 @@ Regression expectation:
 
 ## Current ACP Protocol Decisions
 
+### Engine Version Support Is Evidence-Bounded
+
+Decision:
+
+- Public documentation carries an explicit support table with a minimum supported and latest validated version for each adapter: Kiro V2 `2.36.0`→`3.14.0`, Kiro V3 `3.14.0`, and OMP `16.1.23`→`19.8.14`, last validated on 2026-12-24.
+- Kiro V2's minimum is tied to the upstream introduction of `acp --agent-engine`; Kiro V3 uses the exact current validated baseline because older V3 launch/auth/config behavior has not been proven against this adapter. OMP's minimum is the historical adapter baseline.
+- These bounds are documentation and release-policy gates, not runtime semver branches. Runtime behavior remains driven by ACP major negotiation and advertised capabilities.
+- A newer release can raise “latest validated” only after exact-binary real-runtime smoke. A minimum can rise only when a concrete launch or protocol dependency requires it. Intermediate releases are expected to preserve ACP v1 but are not claimed as individually tested.
+
+Rejected alternatives:
+
+- Claiming every version less than or equal to the latest was rejected: older releases can predate required launch flags, while a newer patch can change behavior without changing ACP major.
+- Using CLI version strings to enable protocol behavior was rejected because capability advertisements and the real handshake are authoritative.
+- Calling the tested latest version a permanent maximum was rejected; it is a dated validation baseline.
+
+Verification:
+
+- English and Traditional Chinese installation, engine, release, and contributing pages carry the same policy.
+- `docs-site` verification checks generated navigation and links. Release smoke remains the evidence required to advance a latest-validated version.
+
 ### ACP Major Versions Fail Closed Before Session Setup
 
 Decision:
