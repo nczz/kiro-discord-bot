@@ -305,8 +305,7 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 		}
 		a.sessionReuse = "new"
 	}
-	a.SessionID = sessResp.SessionID
-	a.sessResult = &sessResp
+	a.installSessionResult(sessResp)
 	if opts.Dialect == DialectOmp && strings.TrimSpace(model) != "" {
 		if err := prof.setModel(a, model); err != nil {
 			a.Kill()
@@ -661,13 +660,16 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content,omitempty"`
-			ToolCallID string                 `json:"toolCallId,omitempty"`
-			Title      string                 `json:"title,omitempty"`
-			Kind       string                 `json:"kind,omitempty"`
-			Status     string                 `json:"status,omitempty"`
-			RawInput   map[string]interface{} `json:"rawInput,omitempty"`
-			RawOutput  interface{}            `json:"rawOutput,omitempty"`
-			Locations  []ToolCallLocation     `json:"locations,omitempty"`
+			ToolCallID        string                 `json:"toolCallId,omitempty"`
+			Title             string                 `json:"title,omitempty"`
+			Kind              string                 `json:"kind,omitempty"`
+			Status            string                 `json:"status,omitempty"`
+			RawInput          map[string]interface{} `json:"rawInput,omitempty"`
+			RawOutput         interface{}            `json:"rawOutput,omitempty"`
+			Locations         []ToolCallLocation     `json:"locations,omitempty"`
+			ConfigOptions     []SessionConfigOption  `json:"configOptions,omitempty"`
+			CurrentModeID     string                 `json:"currentModeId,omitempty"`
+			AvailableCommands []AvailableCommand     `json:"availableCommands,omitempty"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(params, &notif) != nil {
@@ -675,6 +677,23 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 	}
 
 	switch notif.Update.SessionUpdate {
+	case UpdateConfigOptions:
+		a.replaceConfigOptions(notif.Update.ConfigOptions)
+		return
+
+	case UpdateCurrentMode:
+		a.setCurrentModeID(notif.Update.CurrentModeID)
+		return
+
+	case UpdateAvailableCommands:
+		a.mu.Lock()
+		if a.sessResult == nil {
+			a.sessResult = &SessionNewResult{}
+		}
+		a.sessResult.AvailableCommands = append(a.sessResult.AvailableCommands[:0], notif.Update.AvailableCommands...)
+		a.mu.Unlock()
+		return
+
 	case NotifUsageUpdate:
 		// omp per-session usage: {size, used, cost:{amount,currency}}. Cost is
 		// cumulative; per-turn cost = delta since the turn's baseline snapshot.
@@ -919,14 +938,18 @@ func (a *Agent) ProtocolVersion() interface{} {
 
 // AvailableModels returns the models from the session/new response, or nil.
 func (a *Agent) AvailableModels() []ModelEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.sessResult != nil && a.sessResult.Models != nil {
-		return a.sessResult.Models.AvailableModels
+		return append([]ModelEntry(nil), a.sessResult.Models.AvailableModels...)
 	}
 	return nil
 }
 
 // CurrentModelID returns the active model ID from the session/new response.
 func (a *Agent) CurrentModelID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.sessResult != nil && a.sessResult.Models != nil {
 		return a.sessResult.Models.CurrentModelID
 	}
@@ -935,18 +958,53 @@ func (a *Agent) CurrentModelID() string {
 
 // AvailableModes returns the modes from the session/new response, or nil.
 func (a *Agent) AvailableModes() []ModeEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.sessResult != nil && a.sessResult.Modes != nil {
-		return a.sessResult.Modes.AvailableModes
+		return append([]ModeEntry(nil), a.sessResult.Modes.AvailableModes...)
 	}
 	return nil
 }
 
 // CurrentModeID returns the active mode ID from the session/new response.
 func (a *Agent) CurrentModeID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.sessResult != nil && a.sessResult.Modes != nil {
 		return a.sessResult.Modes.CurrentModeID
 	}
 	return ""
+}
+
+// ConfigOptions returns a snapshot of the session's generic ACP options.
+func (a *Agent) ConfigOptions() []SessionConfigOption {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return nil
+	}
+	out := append([]SessionConfigOption(nil), a.sessResult.ConfigOptions...)
+	for i := range out {
+		out[i].Options = append(json.RawMessage(nil), out[i].Options...)
+	}
+	return out
+}
+
+// AvailableCommands returns a snapshot of commands advertised for the session.
+func (a *Agent) AvailableCommands() []AvailableCommand {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return nil
+	}
+	out := append([]AvailableCommand(nil), a.sessResult.AvailableCommands...)
+	for i := range out {
+		if out[i].Input != nil {
+			input := *out[i].Input
+			out[i].Input = &input
+		}
+	}
+	return out
 }
 
 // SessionReuseMethod returns how the current ACP session was established:
@@ -1037,14 +1095,86 @@ func (a *Agent) HasMode(modeID string) bool {
 }
 
 func (a *Agent) setCurrentModelID(modelID string) {
-	if a.sessResult != nil && a.sessResult.Models != nil {
-		a.sessResult.Models.CurrentModelID = modelID
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return
 	}
+	if a.sessResult.Models == nil {
+		a.sessResult.Models = &ModelState{}
+	}
+	a.sessResult.Models.CurrentModelID = modelID
 }
 
 func (a *Agent) setCurrentModeID(modeID string) {
-	if a.sessResult != nil && a.sessResult.Modes != nil {
-		a.sessResult.Modes.CurrentModeID = modeID
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return
+	}
+	if a.sessResult.Modes == nil {
+		a.sessResult.Modes = &ModeState{}
+	}
+	a.sessResult.Modes.CurrentModeID = modeID
+}
+
+func (a *Agent) installSessionResult(result SessionNewResult) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if pending := a.sessResult; pending != nil {
+		if pending.ConfigOptions != nil {
+			result.ConfigOptions = pending.ConfigOptions
+			result.Models = pending.Models
+			result.Modes = pending.Modes
+		} else if pending.Modes != nil && pending.Modes.CurrentModeID != "" {
+			if result.Modes == nil {
+				result.Modes = &ModeState{}
+			}
+			result.Modes.CurrentModeID = pending.Modes.CurrentModeID
+		}
+		if pending.AvailableCommands != nil {
+			result.AvailableCommands = pending.AvailableCommands
+		}
+	}
+	a.SessionID = result.SessionID
+	a.sessResult = &result
+}
+
+func cloneConfigOptions(options []SessionConfigOption) []SessionConfigOption {
+	if options == nil {
+		return nil
+	}
+	out := make([]SessionConfigOption, len(options))
+	copy(out, options)
+	return out
+}
+
+func (a *Agent) replaceConfigOptions(options []SessionConfigOption) {
+	models, modes := configOptionStates(options)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		a.sessResult = &SessionNewResult{}
+	}
+	a.sessResult.ConfigOptions = cloneConfigOptions(options)
+	a.sessResult.Models = models
+	a.sessResult.Modes = modes
+}
+
+func (a *Agent) updateConfigOptionValue(configID string, value interface{}) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return
+	}
+	for i := range a.sessResult.ConfigOptions {
+		if a.sessResult.ConfigOptions[i].ID == configID {
+			a.sessResult.ConfigOptions[i].CurrentValue = value
+			models, modes := configOptionStates(a.sessResult.ConfigOptions)
+			a.sessResult.Models = models
+			a.sessResult.Modes = modes
+			return
+		}
 	}
 }
 
@@ -1348,8 +1478,42 @@ func (a *Agent) Interrupt() error {
 	return syscall.Kill(-pid, syscall.SIGINT)
 }
 
-// SetModel switches the model for the current session via session/set_model.
-// Returns nil on success, or an error (including "Method not found" if unsupported).
+// SetConfigOption updates one generic ACP session option. Agents return the
+// complete option list; when an older implementation omits it, the local
+// current value is updated without changing the available values.
+func (a *Agent) SetConfigOption(configID string, value interface{}) error {
+	if strings.TrimSpace(configID) == "" {
+		return errors.New("config option id is empty")
+	}
+	params := map[string]interface{}{
+		"sessionId": a.SessionID,
+		"configId":  configID,
+		"value":     value,
+	}
+	switch value.(type) {
+	case string:
+	case bool:
+		params["type"] = "boolean"
+	default:
+		return fmt.Errorf("unsupported config option value type %T", value)
+	}
+	raw, err := a.transport.Send(MethodSetConfigOption, params)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		ConfigOptions []SessionConfigOption `json:"configOptions"`
+	}
+	if json.Unmarshal(raw, &result) == nil && result.ConfigOptions != nil {
+		a.replaceConfigOptions(result.ConfigOptions)
+	} else {
+		a.updateConfigOptionValue(configID, value)
+	}
+	return nil
+}
+
+// SetModel switches the model for the current session via the active dialect.
+// Returns nil on success, or an error if the backend rejects the change.
 func (a *Agent) SetModel(modelID string) error {
 	err := a.activeProfile().setModel(a, modelID)
 	if err == nil {

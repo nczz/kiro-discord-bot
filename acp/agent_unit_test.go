@@ -96,6 +96,90 @@ func TestAgentAbortRunsUnexpectedExitCallback(t *testing.T) {
 	}
 }
 
+func TestInstallSessionResultPreservesNewerNotifications(t *testing.T) {
+	a := &Agent{sessResult: &SessionNewResult{
+		Modes: &ModeState{CurrentModeID: "code"},
+		AvailableCommands: []AvailableCommand{{
+			Name: "compact", Description: "Compact context",
+		}},
+	}}
+	a.installSessionResult(SessionNewResult{
+		SessionID: "sid-1",
+		Modes: &ModeState{
+			CurrentModeID:  "ask",
+			AvailableModes: []ModeEntry{{ID: "ask"}, {ID: "code"}},
+		},
+	})
+
+	if a.SessionID != "sid-1" {
+		t.Fatalf("session id = %q, want sid-1", a.SessionID)
+	}
+	if got := a.CurrentModeID(); got != "code" {
+		t.Fatalf("current mode = %q, want code", got)
+	}
+	if modes := a.AvailableModes(); len(modes) != 2 {
+		t.Fatalf("available modes = %+v", modes)
+	}
+	if commands := a.AvailableCommands(); len(commands) != 1 || commands[0].Name != "compact" {
+		t.Fatalf("available commands = %+v", commands)
+	}
+}
+
+func TestAgentAppliesDynamicSessionState(t *testing.T) {
+	a := &Agent{sessResult: &SessionNewResult{}}
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{
+			"sessionUpdate":"config_option_update",
+			"configOptions":[
+				{"id":"model","name":"Model","category":"model","type":"select","currentValue":"model-b",
+				 "options":[{"value":"model-a","name":"A"},{"value":"model-b","name":"B"}]},
+				{"id":"mode","name":"Mode","type":"select","currentValue":"ask",
+				 "options":[{"value":"ask","name":"Ask"},{"value":"code","name":"Code"}]},
+				{"id":"thinking","name":"Thinking","category":"thought_level","type":"select","currentValue":"high",
+				 "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
+			]
+		}
+	}`))
+
+	if got := a.CurrentModelID(); got != "model-b" {
+		t.Fatalf("current model = %q, want model-b", got)
+	}
+	if models := a.AvailableModels(); len(models) != 2 || models[0].ModelID != "model-a" {
+		t.Fatalf("available models = %+v", models)
+	}
+	if got := a.CurrentModeID(); got != "ask" {
+		t.Fatalf("current mode = %q, want ask", got)
+	}
+	if options := a.ConfigOptions(); len(options) != 3 || options[2].ID != "thinking" {
+		t.Fatalf("config options = %+v", options)
+	}
+
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{"sessionUpdate":"current_mode_update","currentModeId":"code"}
+	}`))
+	if got := a.CurrentModeID(); got != "code" {
+		t.Fatalf("current mode after update = %q, want code", got)
+	}
+
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{
+			"sessionUpdate":"available_commands_update",
+			"availableCommands":[
+				{"name":"plan","description":"Create a plan","input":{"hint":"goal"}},
+				{"name":"compact","description":"Compact context"}
+			]
+		}
+	}`))
+	commands := a.AvailableCommands()
+	if len(commands) != 2 || commands[0].Name != "plan" || commands[0].Input == nil || commands[0].Input.Hint != "goal" {
+		t.Fatalf("available commands = %+v", commands)
+	}
+	commands[0].Input.Hint = "mutated"
+	if got := a.AvailableCommands()[0].Input.Hint; got != "goal" {
+		t.Fatalf("available commands snapshot leaked mutation: %q", got)
+	}
+}
+
 func TestAgentModelAndModeHelpers(t *testing.T) {
 	a := &Agent{sessResult: &SessionNewResult{
 		Models: &ModelState{

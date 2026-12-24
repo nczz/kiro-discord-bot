@@ -90,36 +90,20 @@ func kiroProfile() dialectProfile {
 		cancel: func(a *Agent) {
 			go func() { _ = a.transport.SendNotification(MethodCancel, map[string]string{"sessionId": a.SessionID}) }()
 		},
-		parseSession: func(raw json.RawMessage) *SessionNewResult {
-			var s SessionNewResult
-			_ = json.Unmarshal(raw, &s)
-			return &s
-		},
+		parseSession: parseSessionResult,
 	}
 }
 
-// ompConfigOption mirrors one entry of omp's session/new `configOptions` array.
-// ACP allows select options to be either flat values or grouped option lists.
-type ompConfigOption struct {
-	ID           string          `json:"id"`
-	Category     string          `json:"category"`
-	CurrentValue string          `json:"currentValue"`
-	Options      json.RawMessage `json:"options"`
-}
-
-type ompConfigValue struct {
-	Value       string `json:"value"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
-func (o ompConfigOption) Values() []ompConfigValue {
+// SelectValues returns the flattened values of a select option. ACP permits
+// either a flat list or grouped lists; unknown/malformed option shapes are
+// ignored without affecting the rest of the session state.
+func (o SessionConfigOption) SelectValues() []SessionConfigSelectOption {
 	if len(o.Options) == 0 {
 		return nil
 	}
-	var flat []ompConfigValue
+	var flat []SessionConfigSelectOption
 	if json.Unmarshal(o.Options, &flat) == nil {
-		out := make([]ompConfigValue, 0, len(flat))
+		out := make([]SessionConfigSelectOption, 0, len(flat))
 		for _, v := range flat {
 			if v.Value != "" {
 				out = append(out, v)
@@ -130,12 +114,12 @@ func (o ompConfigOption) Values() []ompConfigValue {
 		}
 	}
 	var groups []struct {
-		Options []ompConfigValue `json:"options"`
+		Options []SessionConfigSelectOption `json:"options"`
 	}
 	if json.Unmarshal(o.Options, &groups) != nil {
 		return nil
 	}
-	var out []ompConfigValue
+	var out []SessionConfigSelectOption
 	for _, group := range groups {
 		for _, v := range group.Options {
 			if v.Value != "" {
@@ -144,6 +128,11 @@ func (o ompConfigOption) Values() []ompConfigValue {
 		}
 	}
 	return out
+}
+
+func (o SessionConfigOption) currentString() string {
+	value, _ := o.CurrentValue.(string)
+	return value
 }
 
 // ompProfile drives the `omp acp` ACP dialect (omp 16.x). Differences from kiro:
@@ -163,60 +152,60 @@ func ompProfile() dialectProfile {
 			return append(args, "acp")
 		},
 		setModel: func(a *Agent, modelID string) error {
-			_, err := a.transport.Send(MethodSetConfigOption, map[string]interface{}{
-				"sessionId": a.SessionID,
-				"configId":  "model",
-				"value":     modelID,
-			})
-			return err
+			return a.SetConfigOption("model", modelID)
 		},
 		setMode: func(a *Agent, modeID string) error {
-			_, err := a.transport.Send(MethodSetConfigOption, map[string]interface{}{
-				"sessionId": a.SessionID,
-				"configId":  "mode",
-				"value":     modeID,
-			})
-			return err
+			return a.SetConfigOption("mode", modeID)
 		},
 		cancel: func(a *Agent) {
 			// omp requires session/cancel as a notification (no id), per ACP spec.
 			go func() { _ = a.transport.SendNotification(MethodCancel, map[string]string{"sessionId": a.SessionID}) }()
 		},
-		parseSession: parseOmpSession,
+		parseSession: parseSessionResult,
 	}
 }
 
-// parseOmpSession maps omp's session/new configOptions[] into SessionNewResult's
-// modes/models, so the rest of the agent (AvailableModels/Modes, current ids)
-// works identically across dialects.
-func parseOmpSession(raw json.RawMessage) *SessionNewResult {
-	var r struct {
-		SessionID     string            `json:"sessionId"`
-		ConfigOptions []ompConfigOption `json:"configOptions"`
-	}
-	if err := json.Unmarshal(raw, &r); err != nil {
+// parseSessionResult keeps the complete ACP config option state and maps the
+// standard model/mode categories onto the legacy helpers used by bot commands.
+func parseSessionResult(raw json.RawMessage) *SessionNewResult {
+	var out SessionNewResult
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return &SessionNewResult{}
 	}
-	out := &SessionNewResult{SessionID: r.SessionID}
-	for _, opt := range r.ConfigOptions {
-		switch opt.Category {
+	models, modes := configOptionStates(out.ConfigOptions)
+	if models != nil {
+		out.Models = models
+	}
+	if modes != nil {
+		out.Modes = modes
+	}
+	return &out
+}
+
+func configOptionStates(options []SessionConfigOption) (*ModelState, *ModeState) {
+	var models *ModelState
+	var modes *ModeState
+	for _, opt := range options {
+		category := opt.Category
+		if category == "" {
+			category = opt.ID
+		}
+		switch category {
 		case "model":
-			ms := &ModelState{CurrentModelID: opt.CurrentValue}
-			for _, o := range opt.Values() {
-				ms.AvailableModels = append(ms.AvailableModels, ModelEntry{
-					ModelID: o.Value, Name: o.Name, Description: o.Description,
+			models = &ModelState{CurrentModelID: opt.currentString()}
+			for _, value := range opt.SelectValues() {
+				models.AvailableModels = append(models.AvailableModels, ModelEntry{
+					ModelID: value.Value, Name: value.Name, Description: value.Description,
 				})
 			}
-			out.Models = ms
 		case "mode":
-			md := &ModeState{CurrentModeID: opt.CurrentValue}
-			for _, o := range opt.Values() {
-				md.AvailableModes = append(md.AvailableModes, ModeEntry{
-					ID: o.Value, Name: o.Name, Description: o.Description,
+			modes = &ModeState{CurrentModeID: opt.currentString()}
+			for _, value := range opt.SelectValues() {
+				modes.AvailableModes = append(modes.AvailableModes, ModeEntry{
+					ID: value.Value, Name: value.Name, Description: value.Description,
 				})
 			}
-			out.Modes = md
 		}
 	}
-	return out
+	return models, modes
 }

@@ -1,5 +1,7 @@
 package acp
 
+import "encoding/json"
+
 // ACP protocol v1 method names (kiro-cli 2.4.2+)
 const (
 	MethodInitialize        = "initialize"
@@ -30,10 +32,13 @@ const (
 
 // session/update notification types (kiro-cli 1.28.2+)
 const (
-	UpdateToolCall       = "tool_call"
-	UpdateToolCallUpdate = "tool_call_update"
-	UpdateAgentChunk     = "agent_message_chunk"
-	UpdateAgentThought   = "agent_thought_chunk"
+	UpdateToolCall          = "tool_call"
+	UpdateToolCallUpdate    = "tool_call_update"
+	UpdateAgentChunk        = "agent_message_chunk"
+	UpdateAgentThought      = "agent_thought_chunk"
+	UpdateConfigOptions     = "config_option_update"
+	UpdateCurrentMode       = "current_mode_update"
+	UpdateAvailableCommands = "available_commands_update"
 )
 
 // ToolCallLocation represents a file affected by a tool call.
@@ -97,9 +102,43 @@ type McpCapabilities struct {
 
 // SessionNewResult holds the agent's session/new (or session/load) response.
 type SessionNewResult struct {
-	SessionID string      `json:"sessionId"`
-	Modes     *ModeState  `json:"modes,omitempty"`
-	Models    *ModelState `json:"models,omitempty"`
+	SessionID         string                `json:"sessionId"`
+	Modes             *ModeState            `json:"modes,omitempty"`
+	Models            *ModelState           `json:"models,omitempty"`
+	ConfigOptions     []SessionConfigOption `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand    `json:"availableCommands,omitempty"`
+}
+
+// SessionConfigOption describes one ACP session-level selector. CurrentValue
+// is either string (select) or bool (boolean); unknown types remain decodable
+// so a newer agent cannot break the session handshake.
+type SessionConfigOption struct {
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	Category     string          `json:"category,omitempty"`
+	Type         string          `json:"type"`
+	CurrentValue interface{}     `json:"currentValue"`
+	Options      json.RawMessage `json:"options,omitempty"`
+}
+
+// SessionConfigSelectOption describes one selectable config value.
+type SessionConfigSelectOption struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// AvailableCommand describes one slash command advertised by an ACP agent.
+type AvailableCommand struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Input       *AvailableCommandInput `json:"input,omitempty"`
+}
+
+// AvailableCommandInput describes the optional free-form argument to a command.
+type AvailableCommandInput struct {
+	Hint string `json:"hint"`
 }
 
 // SessionInfo describes a resumable/listed ACP session.

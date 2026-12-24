@@ -194,6 +194,55 @@ func captureSetModeRequest(t *testing.T, profile dialectProfile, modeID string) 
 	return req
 }
 
+func TestSetConfigOptionSupportsBooleanAndRefreshesState(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		SessionID: "sid-1",
+		transport: tr,
+		sessResult: &SessionNewResult{ConfigOptions: []SessionConfigOption{{
+			ID: "thinking", Name: "Thinking", Type: "boolean", CurrentValue: false,
+		}}},
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.SetConfigOption("thinking", true) }()
+	waitForWrittenRequest(t, out)
+
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json %q: %v", string(out.Bytes()), err)
+	}
+	if req.Method != MethodSetConfigOption || req.Params["type"] != "boolean" || req.Params["value"] != true {
+		t.Fatalf("unexpected config request: %+v", req)
+	}
+
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"thinking","name":"Thinking","type":"boolean","currentValue":true}]}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	if err := waitSetModeResult(t, done); err != nil {
+		t.Fatalf("SetConfigOption: %v", err)
+	}
+	options := a.ConfigOptions()
+	if len(options) != 1 || options[0].CurrentValue != true {
+		t.Fatalf("config options = %+v", options)
+	}
+}
+
+func TestSetConfigOptionRejectsInvalidValue(t *testing.T) {
+	a := &Agent{}
+	if err := a.SetConfigOption("thinking", 3); err == nil {
+		t.Fatal("SetConfigOption should reject non-string/non-boolean values")
+	}
+	if err := a.SetConfigOption("", "high"); err == nil {
+		t.Fatal("SetConfigOption should reject an empty id")
+	}
+}
+
 func waitSetModeResult(t *testing.T, done <-chan error) error {
 	t.Helper()
 	select {
@@ -249,7 +298,7 @@ func TestParseOmpSessionMapsConfigOptions(t *testing.T) {
 			 "options":[{"value":"openai-codex/gpt-5","name":"GPT-5","description":"g5"},{"value":"openai-codex/gpt-5.5","name":"GPT-5.5","description":"g55"}]}
 		]
 	}`)
-	r := parseOmpSession(raw)
+	r := parseSessionResult(raw)
 	if r.SessionID != "sid-1" {
 		t.Fatalf("sessionId = %q", r.SessionID)
 	}
@@ -278,7 +327,7 @@ func TestParseOmpSessionMapsGroupedConfigOptions(t *testing.T) {
 			 ]}
 		]
 	}`)
-	r := parseOmpSession(raw)
+	r := parseSessionResult(raw)
 	if r.Models == nil || len(r.Models.AvailableModels) != 2 {
 		t.Fatalf("grouped models not mapped: %+v", r.Models)
 	}
@@ -288,7 +337,7 @@ func TestParseOmpSessionMapsGroupedConfigOptions(t *testing.T) {
 }
 
 func TestParseOmpSessionMalformed(t *testing.T) {
-	r := parseOmpSession(json.RawMessage(`not json`))
+	r := parseSessionResult(json.RawMessage(`not json`))
 	if r == nil || r.SessionID != "" || r.Models != nil || r.Modes != nil {
 		t.Fatalf("malformed payload should yield empty result, got %+v", r)
 	}
