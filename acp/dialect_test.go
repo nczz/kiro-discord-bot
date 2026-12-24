@@ -29,14 +29,17 @@ func (b *lockedBuffer) String() string {
 
 func TestKiroProfileLaunchArgsIncludesFlags(t *testing.T) {
 	args := kiroProfile().launchArgs("claude-sonnet-4.6", AgentOptions{TrustAllTools: true, Agent: "confident"})
-	joined := join(args)
-	for _, want := range []string{"acp", "--trust-all-tools", "--model", "claude-sonnet-4.6", "--agent", "confident"} {
-		if !contains(args, want) {
-			t.Fatalf("kiro launchArgs missing %q: %v", want, args)
-		}
+	want := []string{"acp", "--agent-engine", "v2", "--trust-all-tools", "--model", "claude-sonnet-4.6", "--agent", "confident"}
+	if !equalStringSlices(args, want) {
+		t.Fatalf("kiro launchArgs = %v, want %v", args, want)
 	}
-	if args[0] != "acp" {
-		t.Fatalf("first arg must be acp, got %q (%s)", args[0], joined)
+}
+
+func TestKiroProfileLaunchArgsPinsV2WithoutLegacyFlags(t *testing.T) {
+	args := kiroProfile().launchArgs("", AgentOptions{})
+	want := []string{"acp", "--agent-engine", "v2"}
+	if !equalStringSlices(args, want) {
+		t.Fatalf("kiro launchArgs = %v, want %v", args, want)
 	}
 }
 

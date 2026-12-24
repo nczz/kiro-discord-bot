@@ -56,7 +56,10 @@ func profileFor(d Dialect) dialectProfile {
 func kiroProfile() dialectProfile {
 	return dialectProfile{
 		launchArgs: func(model string, opts AgentOptions) []string {
-			args := []string{"acp"}
+			// Kiro 3.x otherwise auto-selects its ACP harness. Keep the
+			// established V2 contract deterministic until V3 has its own
+			// adapter; trust/model/agent flags below are V2-only.
+			args := []string{"acp", "--agent-engine", "v2"}
 			if opts.TrustTools != "" {
 				args = append(args, "--trust-tools", opts.TrustTools)
 			} else if opts.TrustAllTools {

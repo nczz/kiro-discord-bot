@@ -155,8 +155,10 @@ func main() {
 
 func preflightAgentOptions(cfg *Config, dialect acp.Dialect) acp.AgentOptions {
 	opts := acp.AgentOptions{
-		MaxBuffer: cfg.MaxScannerBuffer,
-		Dialect:   dialect,
+		MaxBuffer:     cfg.MaxScannerBuffer,
+		Dialect:       dialect,
+		TrustAllTools: cfg.TrustAllTools,
+		TrustTools:    cfg.TrustTools,
 	}
 	if dialect == acp.DialectOmp {
 		return appendOmpRuntimeEnv(opts, cfg.DataDir, cfg.OMPProfile, cfg.OMPSessionDir)

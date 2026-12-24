@@ -3,7 +3,32 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/nczz/kiro-discord-bot/acp"
 )
+
+func TestPreflightAgentOptionsPreservesPermissionPolicy(t *testing.T) {
+	cfg := &Config{
+		MaxScannerBuffer: 1234,
+		AgentProfile:     "reviewer",
+		TrustAllTools:    false,
+		TrustTools:       "read,grep",
+	}
+
+	opts := preflightAgentOptions(cfg, acp.DialectKiro)
+	if opts.MaxBuffer != cfg.MaxScannerBuffer {
+		t.Fatalf("MaxBuffer = %d, want %d", opts.MaxBuffer, cfg.MaxScannerBuffer)
+	}
+	if opts.Agent != cfg.AgentProfile {
+		t.Fatalf("Agent = %q, want %q", opts.Agent, cfg.AgentProfile)
+	}
+	if opts.TrustAllTools != cfg.TrustAllTools {
+		t.Fatalf("TrustAllTools = %v, want %v", opts.TrustAllTools, cfg.TrustAllTools)
+	}
+	if opts.TrustTools != cfg.TrustTools {
+		t.Fatalf("TrustTools = %q, want %q", opts.TrustTools, cfg.TrustTools)
+	}
+}
 
 func TestLoadConfigGatewayWatchdogDefaultsEnabled(t *testing.T) {
 	t.Setenv("DISCORD_TOKEN", "token")

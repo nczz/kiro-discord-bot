@@ -1480,8 +1480,6 @@ func PreflightCheck(kiroCLI string) error {
 // PreflightCheckWithOptions validates the full ACP lifecycle using the same
 // process options as production runtime agents.
 func PreflightCheckWithOptions(binary string, opts AgentOptions) error {
-	opts.TrustAllTools = true
-	opts.TrustTools = ""
 	opts.LoadSessionID = ""
 	opts.MCPServers = nil
 	agent, err := StartAgent("preflight", binary, "/tmp", "", opts)
