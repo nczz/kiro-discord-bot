@@ -33,6 +33,9 @@ func TestOmpSmoke(t *testing.T) {
 		t.Fatalf("StartAgent(omp): %v", err)
 	}
 	defer agent.Stop()
+	if agent.ProtocolVersion() != ProtocolVersionV1 {
+		t.Fatalf("omp protocol version = %d, want v1", agent.ProtocolVersion())
+	}
 
 	// configOptions parsed into models/modes.
 	if len(agent.AvailableModels()) == 0 {

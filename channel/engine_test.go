@@ -166,8 +166,12 @@ func main() {
 		result := map[string]any{}
 		switch method {
 		case "initialize":
+			protocolVersion := any(1)
+			if configured := os.Getenv("FAKE_ACP_PROTOCOL_VERSION"); configured != "" {
+				protocolVersion = configured
+			}
 			result = map[string]any{
-				"protocolVersion": 1,
+				"protocolVersion": protocolVersion,
 				"agentInfo": map[string]string{"name": "fake-acp", "version": "test"},
 			}
 			if os.Getenv("FAKE_ACP_SESSION_OPTIONS") != "" || os.Getenv("FAKE_ACP_REQUIRE_INITIAL_MODEL") != "" {
@@ -250,6 +254,18 @@ func main() {
 		t.Fatalf("build fake acp: %v\n%s", err, out)
 	}
 	return bin
+}
+
+func TestStartAgentRejectsUnsupportedACPVersionBeforeSessionSetup(t *testing.T) {
+	t.Setenv("FAKE_ACP_PROTOCOL_VERSION", "2")
+	agent, err := acp.StartAgent("unsupported-protocol", fakeACPBinary(t), t.TempDir(), "", acp.AgentOptions{})
+	if agent != nil {
+		agent.Stop()
+		t.Fatal("unsupported protocol returned a live agent")
+	}
+	if !errors.Is(err, acp.ErrUnsupportedProtocolVersion) {
+		t.Fatalf("StartAgent error = %v", err)
+	}
 }
 
 func TestAgentStartModelErrorMatchesOnlyModelSelectionFailures(t *testing.T) {

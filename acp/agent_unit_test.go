@@ -283,12 +283,63 @@ func TestAgentSessionCapabilityHelpersAcceptObjectShape(t *testing.T) {
 	}
 }
 
+func TestProtocolVersionParsingAndNegotiation(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           string
+		want          ProtocolVersion
+		wantDecodeErr bool
+		wantReject    bool
+	}{
+		{name: "integer v1", raw: `1`, want: ProtocolVersionV1},
+		{name: "legacy string v1", raw: `"1"`, want: ProtocolVersionV1},
+		{name: "future integer", raw: `2`, want: 2, wantReject: true},
+		{name: "future string", raw: `"2"`, want: 2, wantReject: true},
+		{name: "missing", raw: ``, wantReject: true},
+		{name: "fractional", raw: `1.0`, wantDecodeErr: true},
+		{name: "named", raw: `"v1"`, wantDecodeErr: true},
+		{name: "noncanonical string", raw: `"01"`, wantDecodeErr: true},
+		{name: "null", raw: `null`, wantDecodeErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{}`
+			if tc.raw != "" {
+				payload = `{"protocolVersion":` + tc.raw + `}`
+			}
+			var result InitializeResult
+			err := json.Unmarshal([]byte(payload), &result)
+			if tc.wantDecodeErr {
+				if err == nil {
+					t.Fatal("expected protocol version decode error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decode initialize result: %v", err)
+			}
+			if result.ProtocolVersion != tc.want {
+				t.Fatalf("protocol version = %d, want %d", result.ProtocolVersion, tc.want)
+			}
+			err = validateNegotiatedProtocolVersion(result.ProtocolVersion)
+			if tc.wantReject {
+				if !errors.Is(err, ErrUnsupportedProtocolVersion) {
+					t.Fatalf("negotiation error = %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("negotiation rejected supported version: %v", err)
+			}
+		})
+	}
+}
+
 func TestInitializeParamsAdvertisesHandledBooleanConfigOptions(t *testing.T) {
 	raw, err := json.Marshal(initializeParams(AgentOptions{BotVersion: "test"}))
 	if err != nil {
 		t.Fatalf("marshal initialize params: %v", err)
 	}
 	var params struct {
+		ProtocolVersion    ProtocolVersion `json:"protocolVersion"`
 		ClientCapabilities struct {
 			Session struct {
 				ConfigOptions struct {
@@ -299,6 +350,9 @@ func TestInitializeParamsAdvertisesHandledBooleanConfigOptions(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		t.Fatalf("unmarshal initialize params: %v", err)
+	}
+	if params.ProtocolVersion != ProtocolVersionV1 {
+		t.Fatalf("initialize protocol version = %d", params.ProtocolVersion)
 	}
 	if params.ClientCapabilities.Session.ConfigOptions.Boolean == nil {
 		t.Fatal("boolean config option support was not advertised")

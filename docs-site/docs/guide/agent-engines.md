@@ -45,6 +45,12 @@ V3 uses the standard permission options supplied by the agent. The bot selects o
 
 Changing `KIRO_AGENT_ENGINE` requires a process restart and fresh ACP sessions. Keep `v2` during a normal upgrade; test `v3` with strict preflight plus a real prompt and compaction smoke before a production rollout.
 
+### ACP protocol compatibility
+
+The client currently implements ACP major version 1. It sends v1 during `initialize` and requires the agent to select v1 before any session setup request. A numeric `1` is canonical; a quoted `"1"` remains accepted for legacy agents. ACP v2 and unknown or malformed versions fail closed, terminate the child, and surface a preflight error instead of entering a partially compatible session.
+
+Kiro V2, Kiro V3, and the supported OMP path currently negotiate ACP v1. New non-breaking v1 features are adopted through advertised capabilities, not CLI version checks. ACP v2 is still a preview and has no production adapter; adding one requires an explicit protocol dispatch branch and full dual-engine smoke coverage. `/doctor` reports the negotiated major version after each enabled engine completes a real preflight prompt.
+
 ## OMP
 
 OMP is an optional replaceable ACP engine. It is useful when your team already uses OMP, wants to evaluate another ACP-compatible agent, or wants a separate engine profile for selected channels.

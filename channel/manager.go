@@ -3701,10 +3701,11 @@ func (m *Manager) doctorEngineDiagnostics(ctx context.Context) string {
 			sb.WriteString(L.Getf("doctor.engine.version_failed", err.Error()))
 		}
 		sb.WriteString("\n")
-		if err := acp.PreflightCheckWithOptions(resolved, m.preflightAgentOptionsFor(dialect)); err != nil {
+		report, err := acp.PreflightCheckReportWithOptions(resolved, m.preflightAgentOptionsFor(dialect))
+		if err != nil {
 			sb.WriteString(L.Getf("doctor.engine.preflight_error", name, err.Error()))
 		} else {
-			sb.WriteString(L.Getf("doctor.engine.preflight_ok", name))
+			sb.WriteString(L.Getf("doctor.engine.preflight_ok", name, report.ProtocolVersion))
 		}
 	}
 	return sb.String()

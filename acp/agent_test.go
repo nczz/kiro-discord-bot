@@ -59,6 +59,9 @@ func TestStartAndAsk(t *testing.T) {
 	if agent.SessionID == "" {
 		t.Fatal("expected non-empty session ID")
 	}
+	if agent.ProtocolVersion() != acp.ProtocolVersionV1 {
+		t.Fatalf("protocol version = %d, want v1", agent.ProtocolVersion())
+	}
 	if !agent.IsAlive() {
 		t.Fatal("expected agent to be alive")
 	}
@@ -85,6 +88,9 @@ func TestKiroV3StartAndAsk(t *testing.T) {
 		t.Fatalf("StartAgent V3: %v", err)
 	}
 	defer agent.Stop()
+	if agent.ProtocolVersion() != acp.ProtocolVersionV1 {
+		t.Fatalf("V3 protocol version = %d, want v1", agent.ProtocolVersion())
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()

@@ -28,6 +28,8 @@ This prevents a user's global Kiro MCP configuration from silently becoming avai
 
 OMP sessions are launched through the same ACP transport and MCP injection path, but they do not receive `KIRO_HOME` or `KIRO_MCP_CONFIG`. The bot passes `--session-dir DATA_DIR/omp-agent-runtime/sessions` to OMP child processes so ACP session files are bot-managed without moving the existing OMP auth/model database. When `OMP_PROFILE` is configured, auth/settings/cache state is profile-scoped as well; leaving it empty keeps OMP's default profile for backward compatibility. OMP model, mode, and thinking catalogs come from ACP session config options and stay synchronized through `config_option_update`. Thinking changes require an active session. Inactive model discovery uses a short-lived probe; `session/options` prevents session creation when advertised, while older agents retain the temporary-session fallback.
 
+Every ACP child must negotiate major version 1 before session setup. The typed negotiation boundary accepts the canonical integer `1` and legacy string `"1"`; malformed, v2, and unknown versions terminate before a session can be created or resumed. Kiro harness generation remains an explicit adapter choice inside v1.
+
 Stable ACP lifecycle methods remain capability-gated. The transport supports `session/options`, `session/set_title`, and `session/delete`, tracks standard `session_info_update` title/time fields, and never infers support from an agent name or version. These methods are transport capabilities, not additional Discord commands.
 
 ## Channel and Thread State

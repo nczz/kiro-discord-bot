@@ -45,6 +45,12 @@ V3 使用 agent 提供的 standard permission options。Bot 只會選擇已 adve
 
 修改 `KIRO_AGENT_ENGINE` 後必須重啟 process 並建立新的 ACP sessions。一般升級維持 `v2`；production rollout 前，應以 strict preflight 加上真實 prompt 與 compaction smoke 驗證 `v3`。
 
+### ACP protocol 相容性
+
+Client 目前實作 ACP major version 1。`initialize` 會送出 v1，而且 agent 必須在任何 session setup request 前選定 v1。標準格式是數字 `1`；為了相容 legacy agent，仍接受字串 `"1"`。ACP v2、未知或格式錯誤的版本會 fail closed、終止 child process 並回報 preflight error，不會進入部分相容的 session。
+
+Kiro V2、Kiro V3 與目前支援的 OMP path 都協商 ACP v1。新增的非 breaking v1 feature 一律依 advertised capability 採用，不從 CLI version 推測。ACP v2 仍是 preview，尚無 production adapter；未來加入時必須建立明確 protocol dispatch branch 並完成雙引擎 smoke。每個 enabled engine 完成真實 preflight prompt 後，`/doctor` 會顯示協商出的 major version。
+
 ## OMP
 
 OMP 是可選的替代 ACP engine。當團隊已經在使用 OMP、想評估另一個 ACP-compatible agent，或希望部分 channel 使用另一套 engine profile 時，才適合啟用。

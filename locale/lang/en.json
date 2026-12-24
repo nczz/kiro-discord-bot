@@ -861,7 +861,7 @@
   "doctor.engine.binary_ok": "✅ %s binary: `%s`",
   "doctor.engine.version_failed": " — version check failed: `%s`",
   "doctor.engine.preflight_error": "❌ %s ACP preflight: %s\n",
-  "doctor.engine.preflight_ok": "✅ %s ACP preflight: passed\n",
+  "doctor.engine.preflight_ok": "✅ %s ACP preflight: passed (protocol v%d)\n",
   "doctor.kiro_cli.error": "❌ kiro-cli: %s\n",
   "doctor.kiro_cli.ok": "✅ kiro-cli: `%s`",
   "doctor.kiro_cli.version_failed": " — version check failed: `%s`",

@@ -1,6 +1,12 @@
 package acp
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // ACP protocol v1 method names (kiro-cli 2.4.2+)
 const (
@@ -28,11 +34,47 @@ const (
 	NotifCompactionStatus = "_kiro.dev/compaction/status"
 	NotifMcpReady         = "_kiro.dev/mcp/server_initialized"
 	NotifSubagent         = "_kiro.dev/subagent/list_update"
-
-	// ClientProtocolVersion is the ACP protocol major version.
-	// Per spec, this is a single integer incremented only on breaking changes.
-	ClientProtocolVersion = 1
 )
+
+// ProtocolVersion is an ACP major protocol version negotiated during
+// initialize. ACP specifies an integer; UnmarshalJSON also accepts a quoted
+// integer for compatibility with legacy agents.
+type ProtocolVersion uint32
+
+const (
+	ProtocolVersionV1     ProtocolVersion = 1
+	ClientProtocolVersion                 = ProtocolVersionV1
+)
+
+// ErrUnsupportedProtocolVersion reports that the agent selected an ACP major
+// version for which this client has no protocol adapter.
+var ErrUnsupportedProtocolVersion = errors.New("unsupported ACP protocol version")
+
+func (v *ProtocolVersion) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if strings.HasPrefix(raw, `"`) {
+		var legacy string
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return fmt.Errorf("decode ACP protocol version: %w", err)
+		}
+		raw = strings.TrimSpace(legacy)
+	}
+	n, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || strconv.FormatUint(n, 10) != raw {
+		return fmt.Errorf("invalid ACP protocol version %q", raw)
+	}
+	*v = ProtocolVersion(n)
+	return nil
+}
+
+func validateNegotiatedProtocolVersion(version ProtocolVersion) error {
+	switch version {
+	case ProtocolVersionV1:
+		return nil
+	default:
+		return fmt.Errorf("%w: agent selected v%d; client supports v%d", ErrUnsupportedProtocolVersion, version, ProtocolVersionV1)
+	}
+}
 
 // session/update notification types (kiro-cli 1.28.2+)
 const (
@@ -72,7 +114,7 @@ type ToolCallEvent struct {
 
 // InitializeResult holds the agent's initialize response.
 type InitializeResult struct {
-	ProtocolVersion   interface{}        `json:"protocolVersion"` // numeric 1 or string (legacy)
+	ProtocolVersion   ProtocolVersion    `json:"protocolVersion"`
 	AgentCapabilities *AgentCapabilities `json:"agentCapabilities,omitempty"`
 	AgentInfo         *AgentInfo         `json:"agentInfo,omitempty"`
 }

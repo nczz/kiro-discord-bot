@@ -28,6 +28,8 @@ bot 會把使用者 Kiro MCP settings 視為 catalog，而不是直接 runtime i
 
 OMP sessions 走同一套 ACP transport 與 MCP injection path，但不會收到 `KIRO_HOME` 或 `KIRO_MCP_CONFIG`。bot 會對 OMP child process 傳入 `--session-dir DATA_DIR/omp-agent-runtime/sessions`，讓 ACP session files 由 bot 管理，但不搬移既有 OMP auth/model database。當設定 `OMP_PROFILE` 時，auth/settings/cache state 也會用該 profile 隔離；留空則沿用 OMP default profile，避免破壞既有安裝。OMP 的 model、mode 與 thinking catalog 來自 ACP session config options，並透過 `config_option_update` 保持同步。Thinking 切換需要 active session；inactive model discovery 使用短生命週期 probe，agent 回報支援時以 `session/options` 避免建立 session，舊版 agent 則保留 temporary-session fallback。
 
+每個 ACP child 都必須在 session setup 前協商 major version 1。Typed negotiation boundary 接受標準數字 `1` 與 legacy 字串 `"1"`；malformed、v2 與未知版本會在建立或恢復 session 前終止。Kiro harness generation 仍是 v1 內部的明確 adapter 選擇。
+
 Stable ACP lifecycle methods 一律以 capability gate 控制。Transport 支援 `session/options`、`session/set_title`、`session/delete`，並追蹤標準 `session_info_update` 的 title/time 欄位；不得從 agent 名稱或版本推測支援度。這些是 transport capabilities，不是新增 Discord commands。
 
 ## Channel and Thread State

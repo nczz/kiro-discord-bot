@@ -101,10 +101,13 @@ if is_true "$RUN_ACP_SMOKE"; then
   mkdir -p "$(dirname "$ACP_MCP_CONFIG")"
   printf '{"mcpServers":{}}\n' > "$ACP_MCP_CONFIG"
 
-  step "ACP smoke with $KIRO_CLI"
-  GOCACHE="$GOCACHE" GOMODCACHE="$GOMODCACHE" KIRO_CLI="$KIRO_CLI" KIRO_HOME="$ACP_RUNTIME_HOME" KIRO_MCP_CONFIG="$ACP_MCP_CONFIG" go test -count=1 -run '^TestPreflightCheck$' -v ./acp
+  step "Kiro V2 ACP smoke with $KIRO_CLI"
+  GOCACHE="$GOCACHE" GOMODCACHE="$GOMODCACHE" KIRO_CLI="$KIRO_CLI" KIRO_HOME="$ACP_RUNTIME_HOME" KIRO_MCP_CONFIG="$ACP_MCP_CONFIG" KIRO_AGENT_ENGINE=v2 go test -count=1 -run '^TestPreflightCheck$' -v ./acp
+
+  step "Kiro V3 ACP smoke with $KIRO_CLI"
+  GOCACHE="$GOCACHE" GOMODCACHE="$GOMODCACHE" KIRO_CLI="$KIRO_CLI" KIRO_HOME="$ACP_RUNTIME_HOME" KIRO_MCP_CONFIG="$ACP_MCP_CONFIG" KIRO_AGENT_ENGINE=v3 go test -count=1 -run '^TestPreflightCheck$' -v ./acp
 else
-  step "ACP smoke skipped (set RUN_ACP_SMOKE=1 KIRO_CLI=/path/to/kiro-cli)"
+  step "Kiro V2/V3 ACP smoke skipped (set RUN_ACP_SMOKE=1 KIRO_CLI=/path/to/kiro-cli)"
 fi
 
 if is_true "$RUN_OMP_SMOKE"; then

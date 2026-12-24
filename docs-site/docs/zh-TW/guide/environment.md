@@ -99,6 +99,7 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 - 請讓 `DEFAULT_CWD` 與 user-content workspaces 位於 `DATA_DIR` 之外；把使用者可傳輸檔案混進 bot-owned runtime state 不是最佳實踐，因為後續 file-transfer workflow 可能指到敏感 state，或被迫替 upload guard 開例外。預設 `discord_send_file` upload denylist 會把 `DATA_DIR` 底下的檔案視為最後防線而阻擋。
 - `AGENT_ENGINE` 決定新 scope 的預設 engine。`AGENT_ENGINES_ENABLED` 決定 `/engine` 可以切換到哪些 engine。
 - `KIRO_AGENT_ENGINE` 選擇 Kiro ACP harness generation。Kiro V2 與 V3 都協商 ACP protocol v1，因此 bot 依此明確設定分流，而不從 protocol version 推測。修改後必須重啟 process 並建立新的 ACP sessions。
+- ACP major version 沒有 environment override。Client 只支援 v1，並在 session setup 前拒絕 v2、未知或格式錯誤的協商結果；`/doctor` 會在 preflight 後顯示協商版本。
 - `OMP_SESSION_DIR` 決定 bot 啟動的 OMP ACP session files 放在哪裡。`OMP_PROFILE` 決定 OMP auth/settings/cache 身份。兩者處理的是不同層次的隔離。
 - `KIRO_MCP_CONFIG` 會被視為 MCP catalog source。Runtime agents 會收到 `DATA_DIR` 內依照 bot policy 產生的 MCP settings，而不是直接繼承使用者自己的 Kiro settings。
 - `TRUST_ALL_TOOLS=true` 會核准 ACP server permission request。`TRUST_TOOLS` 只會傳給 Kiro V2 作為 launch-time tool allowlist；Kiro V3 與 OMP 絕不因為它非空就給予 blanket client-side approval。兩者都不會取代 Discord command ACL 或 MCP channel policy。

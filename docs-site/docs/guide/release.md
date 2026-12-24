@@ -16,7 +16,7 @@ On macOS, avoid the default per-app `/var/folders/...` `TMPDIR` for the Go cache
 TMP_BASE=/tmp RUN_ACP_SMOKE=1 KIRO_CLI=$(which kiro-cli) scripts/release-preflight.sh
 ```
 
-When changing ACP behavior, engine integration, MCP policy, `bot-tools`, or cron pending ingestion, also run the relevant smoke checks:
+When changing ACP behavior, engine integration, MCP policy, `bot-tools`, or cron pending ingestion, also run the relevant smoke checks. `RUN_ACP_SMOKE=1` executes both Kiro V2 and V3; OMP remains an independent smoke:
 
 ```bash
 RUN_ACP_SMOKE=1 KIRO_CLI=$(which kiro-cli) scripts/release-preflight.sh

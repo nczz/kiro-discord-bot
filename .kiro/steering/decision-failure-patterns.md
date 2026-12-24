@@ -358,6 +358,27 @@ Regression expectation:
 
 ## Current ACP Protocol Decisions
 
+### ACP Major Versions Fail Closed Before Session Setup
+
+Decision:
+
+- The client sends ACP major v1 and accepts only a negotiated v1 before selecting the v1 protocol path. Canonical integer `1` and legacy string `"1"` decode to the same typed value.
+- Missing, malformed, fractional, v2, and unknown versions terminate the ACP child before `session/new`, `session/load`, `session/resume`, or `session/options`.
+- Kiro V2/V3 remain explicit harness adapters inside ACP v1; protocol version never selects a Kiro generation. ACP v2 remains preview-only until a dedicated adapter and full compatibility suite exist.
+- Preflight returns a typed protocol report. `/doctor` includes the negotiated major, and release ACP smoke runs both Kiro V2 and V3; OMP remains an independent smoke.
+
+Rejected alternatives:
+
+- Continuing after an unknown major was rejected because JSON-RPC method names do not prove compatible semantics.
+- Silently coercing floats or names such as `1.0` and `"v1"` was rejected; only the historical quoted integer form is tolerated.
+- Adding an environment flag to force a protocol major was rejected. Negotiation is a wire contract, not an operator preference.
+
+Verification:
+
+- Unit tests cover integer and legacy string v1, missing values, malformed values, fractional values, and future majors.
+- Process-level coverage proves unsupported versions are rejected before a live `Agent` is returned.
+- Real Kiro V2, Kiro V3, and OMP smokes assert negotiated v1 through the same startup path.
+
 ### Stable ACP v1 Lifecycle Features Are Capability-Gated
 
 Decision:

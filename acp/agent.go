@@ -164,8 +164,8 @@ func (c MCPServerConfig) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// StartAgent spawns an ACP agent process and performs the ACP handshake
-// (initialize + session/new).
+// StartAgent spawns an ACP agent process, negotiates a supported protocol
+// adapter, and performs session setup.
 func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, error) {
 	prof, err := profileFor(opts.Dialect, opts.KiroAgentEngine)
 	if err != nil {
@@ -257,7 +257,14 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 		return nil, a.wrapHandshakeError("initialize", err)
 	}
 	var initResp InitializeResult
-	json.Unmarshal(initRaw, &initResp)
+	if err := json.Unmarshal(initRaw, &initResp); err != nil {
+		a.Kill()
+		return nil, a.wrapHandshakeError("initialize response", err)
+	}
+	if err := validateNegotiatedProtocolVersion(initResp.ProtocolVersion); err != nil {
+		a.Kill()
+		return nil, a.wrapHandshakeError("initialize protocol", err)
+	}
 	a.initResult = &initResp
 
 	version := "unknown"
@@ -1153,12 +1160,13 @@ func (a *Agent) Dialect() Dialect {
 	return DialectKiro
 }
 
-// ProtocolVersion returns the protocol version from the initialize response.
-func (a *Agent) ProtocolVersion() interface{} {
+// ProtocolVersion returns the negotiated ACP major version. Zero means the
+// agent has not completed initialization.
+func (a *Agent) ProtocolVersion() ProtocolVersion {
 	if a.initResult != nil {
 		return a.initResult.ProtocolVersion
 	}
-	return nil
+	return 0
 }
 
 // AvailableModels returns the models from the session/new response, or nil.
@@ -2105,6 +2113,13 @@ func (a *Agent) Kill() {
 	})
 }
 
+// PreflightReport is the negotiated engine identity returned after a complete
+// spawn → handshake → prompt → stop readiness check.
+type PreflightReport struct {
+	ProtocolVersion ProtocolVersion
+	AgentVersion    string
+}
+
 // PreflightCheck validates the full ACP lifecycle: spawn → handshake → ask → stop.
 func PreflightCheck(kiroCLI string) error {
 	return PreflightCheckWithOptions(kiroCLI, AgentOptions{TrustAllTools: true})
@@ -2113,11 +2128,18 @@ func PreflightCheck(kiroCLI string) error {
 // PreflightCheckWithOptions validates the full ACP lifecycle using the same
 // process options as production runtime agents.
 func PreflightCheckWithOptions(binary string, opts AgentOptions) error {
+	_, err := PreflightCheckReportWithOptions(binary, opts)
+	return err
+}
+
+// PreflightCheckReportWithOptions performs preflight and returns the negotiated
+// protocol identity for diagnostics.
+func PreflightCheckReportWithOptions(binary string, opts AgentOptions) (PreflightReport, error) {
 	opts.LoadSessionID = ""
 	opts.MCPServers = nil
 	agent, err := StartAgent("preflight", binary, "/tmp", opts.InitialModel, opts)
 	if err != nil {
-		return fmt.Errorf("handshake failed: %w", err)
+		return PreflightReport{}, fmt.Errorf("handshake failed: %w", err)
 	}
 	defer agent.Stop()
 
@@ -2126,12 +2148,16 @@ func PreflightCheckWithOptions(binary string, opts AgentOptions) error {
 
 	resp, err := agent.Ask(ctx, "Reply with exactly: OK", nil)
 	if err != nil {
-		return fmt.Errorf("ask failed: %w", err)
+		return PreflightReport{}, fmt.Errorf("ask failed: %w", err)
 	}
 	if !strings.Contains(resp, "OK") {
-		return fmt.Errorf("unexpected response: %.100s", resp)
+		return PreflightReport{}, fmt.Errorf("unexpected response: %.100s", resp)
 	}
 
-	log.Printf("[preflight] %s v%s, protocol=%v, check passed", agent.Dialect(), agent.AgentVersion(), agent.ProtocolVersion())
-	return nil
+	report := PreflightReport{
+		ProtocolVersion: agent.ProtocolVersion(),
+		AgentVersion:    agent.AgentVersion(),
+	}
+	log.Printf("[preflight] %s v%s, protocol=%v, check passed", agent.Dialect(), report.AgentVersion, report.ProtocolVersion)
+	return report, nil
 }

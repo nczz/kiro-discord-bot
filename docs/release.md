@@ -20,7 +20,7 @@ The canonical release and deployment runbooks now live on the static documentati
    TMP_BASE=/tmp scripts/release-preflight.sh
    ```
 
-2. Add ACP smoke checks when touching engine/ACP behavior:
+2. Add ACP smoke checks when touching engine/ACP behavior. `RUN_ACP_SMOKE=1` runs both Kiro V2 and V3 before the independent OMP smoke:
 
    ```bash
    RUN_ACP_SMOKE=1 KIRO_CLI=$(which kiro-cli) scripts/release-preflight.sh

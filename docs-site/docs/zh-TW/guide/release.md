@@ -10,7 +10,7 @@ Tag、publish 或部署新 release 前使用這份 runbook。
 scripts/release-preflight.sh
 ```
 
-若修改 ACP、engine 整合、MCP policy、`bot-tools` 或 cron pending ingestion，也執行對應 smoke checks：
+若修改 ACP、engine 整合、MCP policy、`bot-tools` 或 cron pending ingestion，也執行對應 smoke checks。`RUN_ACP_SMOKE=1` 會依序驗證 Kiro V2 與 V3；OMP 維持獨立 smoke：
 
 ```bash
 RUN_ACP_SMOKE=1 KIRO_CLI=$(which kiro-cli) scripts/release-preflight.sh

@@ -853,7 +853,7 @@
   "doctor.engine.binary_ok": "✅ %s 執行檔：`%s`",
   "doctor.engine.version_failed": " — 版本檢查失敗：`%s`",
   "doctor.engine.preflight_error": "❌ %s ACP preflight：%s\n",
-  "doctor.engine.preflight_ok": "✅ %s ACP preflight：通過\n",
+  "doctor.engine.preflight_ok": "✅ %s ACP preflight：通過（protocol v%d）\n",
   "doctor.kiro_cli.error": "❌ kiro-cli：%s\n",
   "doctor.kiro_cli.ok": "✅ kiro-cli：`%s`",
   "doctor.kiro_cli.version_failed": " — 版本檢查失敗：`%s`",
