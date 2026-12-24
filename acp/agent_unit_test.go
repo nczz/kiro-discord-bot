@@ -259,6 +259,7 @@ func TestAgentSessionCapabilityHelpersAcceptObjectShape(t *testing.T) {
 		SessionCapabilities: map[string]interface{}{
 			"resume": map[string]interface{}{},
 			"close":  true,
+			"fork":   map[string]interface{}{},
 			"list":   nil,
 		},
 	}}}
@@ -267,6 +268,9 @@ func TestAgentSessionCapabilityHelpersAcceptObjectShape(t *testing.T) {
 	}
 	if !a.SupportsCloseSession() {
 		t.Fatal("close boolean capability should be supported")
+	}
+	if !a.SupportsForkSession() {
+		t.Fatal("fork object capability should be supported")
 	}
 	if a.SupportsListSessions() {
 		t.Fatal("nil list capability should not be supported")

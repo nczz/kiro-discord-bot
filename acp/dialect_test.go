@@ -279,6 +279,63 @@ func TestSetConfigOptionSupportsBooleanAndRefreshesState(t *testing.T) {
 	}
 }
 
+func TestSetThinkingLevelUsesAdvertisedCategoryAndValidatesChoices(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		SessionID: "sid-thinking",
+		transport: tr,
+		sessResult: &SessionNewResult{ConfigOptions: []SessionConfigOption{{
+			ID:           "reasoning_effort",
+			Name:         "Thinking",
+			Category:     "thought_level",
+			Type:         "select",
+			CurrentValue: "low",
+			Options:      json.RawMessage(`[{"value":"low","name":"Low"},{"value":"high","name":"High"}]`),
+		}}},
+	}
+	if current, levels, ok := a.ThinkingLevels(); !ok || current != "low" || len(levels) != 2 {
+		t.Fatalf("ThinkingLevels = %q, %+v, %v", current, levels, ok)
+	}
+	unsupported := &Agent{sessResult: &SessionNewResult{ConfigOptions: []SessionConfigOption{{
+		ID: "thinking", Category: "thought_level", Type: "select",
+	}}}}
+	if _, _, ok := unsupported.ThinkingLevels(); ok {
+		t.Fatal("empty thinking choices must fail closed")
+	}
+	if err := unsupported.SetThinkingLevel("high"); !errors.Is(err, ErrThinkingLevelUnavailable) {
+		t.Fatalf("empty thinking choices error = %v, want ErrThinkingLevelUnavailable", err)
+	}
+	if err := a.SetThinkingLevel("invalid"); err == nil {
+		t.Fatal("SetThinkingLevel should reject an unadvertised choice")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- a.SetThinkingLevel("high") }()
+	waitForWrittenRequest(t, out)
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json %q: %v", string(out.Bytes()), err)
+	}
+	if req.Method != MethodSetConfigOption || req.Params["configId"] != "reasoning_effort" || req.Params["value"] != "high" {
+		t.Fatalf("unexpected thinking request: %+v", req)
+	}
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"reasoning_effort","name":"Thinking","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	if err := waitSetModeResult(t, done); err != nil {
+		t.Fatalf("SetThinkingLevel: %v", err)
+	}
+	if current, _, _ := a.ThinkingLevels(); current != "high" {
+		t.Fatalf("current thinking level = %q, want high", current)
+	}
+}
+
 func TestKiroV3CompactRequiresAdvertisedExtensionAndWaitsForMetrics(t *testing.T) {
 	unsupported := &Agent{profile: kiroV3Profile()}
 	if _, err := unsupported.Compact(context.Background(), nil); !errors.Is(err, ErrKiroExtensionNotAdvertised) {

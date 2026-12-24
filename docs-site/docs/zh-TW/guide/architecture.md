@@ -26,7 +26,7 @@ bot 會把使用者 Kiro MCP settings 視為 catalog，而不是直接 runtime i
 
 這可以避免使用者全域 Kiro MCP 設定默默暴露給所有 Discord 頻道。
 
-OMP sessions 走同一套 ACP transport 與 MCP injection path，但不會收到 `KIRO_HOME` 或 `KIRO_MCP_CONFIG`。bot 會對 OMP child process 傳入 `--session-dir DATA_DIR/omp-agent-runtime/sessions`，讓 ACP session files 由 bot 管理，但不搬移既有 OMP auth/model database。當設定 `OMP_PROFILE` 時，auth/settings/cache state 也會用該 profile 隔離；留空則沿用 OMP default profile，避免破壞既有安裝。OMP 的 model 與 mode catalog 來自 ACP `session/new`，因此 OMP 的 model listing 需要 active agent session。
+OMP sessions 走同一套 ACP transport 與 MCP injection path，但不會收到 `KIRO_HOME` 或 `KIRO_MCP_CONFIG`。bot 會對 OMP child process 傳入 `--session-dir DATA_DIR/omp-agent-runtime/sessions`，讓 ACP session files 由 bot 管理，但不搬移既有 OMP auth/model database。當設定 `OMP_PROFILE` 時，auth/settings/cache state 也會用該 profile 隔離；留空則沿用 OMP default profile，避免破壞既有安裝。OMP 的 model、mode 與 thinking catalog 來自 ACP session config options，並透過 `config_option_update` 保持同步；因此 model 與 thinking 操作需要 active agent session。
 
 ## Channel and Thread State
 

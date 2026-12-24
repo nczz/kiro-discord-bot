@@ -2194,6 +2194,7 @@ func TestCmdSilentSetsFoldedAndLegacyModes(t *testing.T) {
 
 func TestSlashCommandsIncludeAgentAndUsage(t *testing.T) {
 	foundAgent := false
+	foundThinking := false
 	foundUsage := false
 	foundUsageHistory := false
 	foundInterrupt := false
@@ -2307,6 +2308,13 @@ func TestSlashCommandsIncludeAgentAndUsage(t *testing.T) {
 			foundRestart = true
 			continue
 		}
+		if cmd.Name == "thinking" {
+			foundThinking = true
+			if len(cmd.Options) != 1 || cmd.Options[0].Name != "level" {
+				t.Fatalf("/thinking options = %+v, want optional level", cmd.Options)
+			}
+			continue
+		}
 		if cmd.Name != "agent" {
 			continue
 		}
@@ -2315,8 +2323,8 @@ func TestSlashCommandsIncludeAgentAndUsage(t *testing.T) {
 			t.Fatalf("/agent options = %+v, want optional mode", cmd.Options)
 		}
 	}
-	if !foundAgent || !foundUsage || !foundUsageHistory || !foundInterrupt || !foundThread || !foundSilent || !foundMCP || !foundSteering || !foundA2A || !foundRestart {
-		t.Fatal("expected /agent, /usage, /usage-history, /interrupt, /thread, /silent, /mcp, /steering, /a2a, and /restart slash commands to be registered")
+	if !foundAgent || !foundThinking || !foundUsage || !foundUsageHistory || !foundInterrupt || !foundThread || !foundSilent || !foundMCP || !foundSteering || !foundA2A || !foundRestart {
+		t.Fatal("expected /agent, /thinking, /usage, /usage-history, /interrupt, /thread, /silent, /mcp, /steering, /a2a, and /restart slash commands to be registered")
 	}
 }
 
@@ -2866,7 +2874,7 @@ func TestSlashCommandOptionsKeepRequiredBeforeOptional(t *testing.T) {
 }
 func TestSlashCommandsApplyVisibilityAndPermissionPolicy(t *testing.T) {
 	managed := map[string]bool{
-		"audit": true, "mcp": true, "cwd": true, "start": true, "agent": true,
+		"audit": true, "mcp": true, "cwd": true, "start": true, "agent": true, "thinking": true,
 		"webhook": true, "webshare": true, "steering": true,
 		"cron": true, "cron-list": true, "cron-run": true, "cron-prompt": true,
 		"monitor-list": true, "monitor-run": true, "monitor-prompt": true,
@@ -2908,6 +2916,8 @@ func TestCommandRequiresInitializedChannelPolicy(t *testing.T) {
 		{name: "model", args: "claude-sonnet", want: true},
 		{name: "agent", want: false},
 		{name: "agent", args: "autopilot", want: true},
+		{name: "thinking", want: false},
+		{name: "thinking", args: "high", want: true},
 		{name: "memory", args: "list", want: false},
 		{name: "memory", args: "add project rules", want: true},
 		{name: "flashmemory", args: "clear", want: true},
@@ -3824,7 +3834,7 @@ func TestChannelOnlySlashCommands(t *testing.T) {
 			t.Fatalf("expected /%s to be channel-only", name)
 		}
 	}
-	for _, name := range []string{"status", "usage", "reset", "cancel", "interrupt", "compact", "clear", "model", "models", "memory", "flashmemory", "close", "resume", "session", "a2a"} {
+	for _, name := range []string{"status", "usage", "reset", "cancel", "interrupt", "compact", "clear", "model", "models", "thinking", "memory", "flashmemory", "close", "resume", "session", "a2a"} {
 		if isChannelOnlySlashCommand(name) {
 			t.Fatalf("did not expect /%s to be channel-only", name)
 		}
@@ -3837,6 +3847,15 @@ func TestSessionSlashResponseIsPrivate(t *testing.T) {
 	}
 	if got := commandInteractionFlags(commandResponseVisibility("session", "list")); got != discordgo.MessageFlagsEphemeral {
 		t.Fatalf("/session flags = %v, want ephemeral", got)
+	}
+}
+
+func TestThinkingSlashResponseIsPrivate(t *testing.T) {
+	if got := commandResponseVisibility("thinking", ""); got != commandVisibilityPrivate {
+		t.Fatalf("/thinking visibility = %v, want private", got)
+	}
+	if got := commandInteractionFlags(commandResponseVisibility("thinking", "high")); got != discordgo.MessageFlagsEphemeral {
+		t.Fatalf("/thinking flags = %v, want ephemeral", got)
 	}
 }
 

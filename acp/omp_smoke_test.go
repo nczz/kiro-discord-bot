@@ -43,6 +43,36 @@ func TestOmpSmoke(t *testing.T) {
 	}
 	t.Logf("omp version=%s currentModel=%s modes=%d models=%d",
 		agent.AgentVersion(), agent.CurrentModelID(), len(agent.AvailableModes()), len(agent.AvailableModels()))
+	for _, capability := range []struct {
+		name      string
+		supported bool
+	}{
+		{name: "list", supported: agent.SupportsListSessions()},
+		{name: "resume", supported: agent.SupportsResumeSession()},
+		{name: "close", supported: agent.SupportsCloseSession()},
+		{name: "fork", supported: agent.SupportsForkSession()},
+	} {
+		if !capability.supported {
+			t.Errorf("omp: expected advertised session capability %q", capability.name)
+		}
+	}
+	if current, levels, ok := agent.ThinkingLevels(); !ok || len(levels) == 0 {
+		t.Errorf("omp: expected thought_level config option, got current=%q levels=%+v supported=%v", current, levels, ok)
+	} else if target := alternateThinkingLevel(levels, current); target != "" {
+		if err := agent.SetThinkingLevel(target); err != nil {
+			t.Fatalf("omp SetThinkingLevel(%s): %v", target, err)
+		}
+		if got, _, _ := agent.ThinkingLevels(); got != target {
+			t.Fatalf("omp current thinking level after switch = %q, want %q", got, target)
+		}
+		if current != "" && current != target {
+			if err := agent.SetThinkingLevel(current); err != nil {
+				t.Fatalf("omp restore thinking level %s: %v", current, err)
+			}
+		}
+	} else {
+		t.Log("omp thinking switch skipped; fewer than two available levels")
+	}
 	if targetMode := alternateMode(agent.AvailableModes(), agent.CurrentModeID()); targetMode != "" {
 		originalMode := agent.CurrentModeID()
 		if err := agent.SetMode(targetMode); err != nil {
@@ -112,6 +142,15 @@ func alternateMode(modes []ModeEntry, current string) string {
 	for _, mode := range modes {
 		if mode.ID != "" && mode.ID != current {
 			return mode.ID
+		}
+	}
+	return ""
+}
+
+func alternateThinkingLevel(levels []SessionConfigSelectOption, current string) string {
+	for _, level := range levels {
+		if level.Value != "" && level.Value != current {
+			return level.Value
 		}
 	}
 	return ""

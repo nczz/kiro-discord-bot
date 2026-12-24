@@ -54,7 +54,7 @@ For agent-engine architecture changes, also confirm:
 - `AGENT_ENGINE` defaults to `kiro`, and `AGENT_ENGINES_ENABLED` controls only allowed `/engine` switches.
 - Runtime isolation is documented for both `DATA_DIR/kiro-agent-runtime` and `DATA_DIR/omp-agent-runtime/sessions`.
 - `OMP_PROFILE` is not presented as mandatory; when used, it must be authenticated by the same OS service user that runs the bot.
-- `/status`, `/models`, `/model`, `/agent`, `/usage`, `/audit prompt`, MCP policy, cron, and thread agents are covered by tests or release smoke checks for the changed engine paths.
+- `/status`, `/models`, `/model`, `/agent`, `/thinking`, `/usage`, `/audit prompt`, MCP policy, cron, and thread agents are covered by tests or release smoke checks for the changed engine paths.
 
 ## 3. Tag and Push
 
@@ -116,7 +116,7 @@ For macOS launchd hosts:
 - If MCP changed, open `/mcp manage` and scan a configured server.
 - If cron changed, run one safe `/cron-run`.
 - If thread behavior changed, start a task and continue inside its thread.
-- If engine behavior changed, test `/engine`, `/models`, `/model`, `/agent`, `/status`, and `/usage` in both channel and thread scopes for each enabled engine.
+- If engine behavior changed, test `/engine`, `/models`, `/model`, `/agent`, `/thinking`, `/status`, and `/usage` in both channel and thread scopes for each enabled engine.
 - If A2A NATS changed or is being enabled, complete the [A2A NATS rollout gates](a2a-nats-rollout.md): local two-bot smoke, same-channel co-present smoke, cross-server proxy smoke, NATS restart smoke, credential revocation smoke, and rollback smoke.
 
 Use the [Operation Matrix](operation-matrix.md) for the full channel/thread and Kiro/OMP checklist.

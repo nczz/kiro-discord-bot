@@ -36,4 +36,4 @@ At runtime, each agent receives only the MCP servers allowed for the current Dis
 
 ## Audit and Private Admin Responses
 
-Operational panels and sensitive responses such as `/mcp manage`, `/cwd`, `/status`, `/usage`, `/doctor`, `/audit`, `/models`, `/memory`, and `/flashmemory` use private interaction responses where Discord supports ephemeral messages. Audit prompt investigations also return the final report privately.
+Operational panels and sensitive responses such as `/mcp manage`, `/cwd`, `/status`, `/usage`, `/doctor`, `/audit`, `/models`, `/thinking`, `/memory`, and `/flashmemory` use private interaction responses where Discord supports ephemeral messages. Audit prompt investigations also return the final report privately.

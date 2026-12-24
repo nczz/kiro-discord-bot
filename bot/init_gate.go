@@ -11,7 +11,7 @@ func commandRequiresInitializedChannel(name, args string) bool {
 	switch name {
 	case "start", "steering", "reset", "restart", "compact", "clear", "cron", "cron-prompt", "cron-run", "monitor-prompt", "monitor-run":
 		return true
-	case "model", "agent":
+	case "model", "agent", "thinking":
 		return strings.TrimSpace(args) != ""
 	case "memory", "flashmemory":
 		action, _ := parseActionValue(args)
@@ -57,7 +57,7 @@ func slashInitGateArgs(data discordgo.ApplicationCommandInteractionData) string 
 		return mcpArgsFromSlashOptions(data.Options)
 	case "steering":
 		return steeringArgsFromSlashOptions(data.Options)
-	case "model", "agent":
+	case "model", "agent", "thinking":
 		if len(data.Options) > 0 {
 			return data.Options[0].StringValue()
 		}

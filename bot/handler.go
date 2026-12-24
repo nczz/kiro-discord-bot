@@ -138,7 +138,7 @@ func isKnownBangCommand(name, content string) bool {
 	}
 	switch name {
 	case "resume", "session", "pause", "back", "silent", "thread", "webhook", "webshare", "reset", "restart", "status", "usage", "doctor", "audit", "mcp", "skill", "steering", "cancel", "interrupt",
-		"close-thread", "compact", "clear", "cwd", "start", "agent", "engine", "model", "models", "memory", "flashmemory", "cron", "help":
+		"close-thread", "compact", "clear", "cwd", "start", "agent", "thinking", "engine", "model", "models", "memory", "flashmemory", "cron", "help":
 		return true
 	case "remind":
 		return strings.HasPrefix(strings.TrimSpace(content), "!remind ")
@@ -842,6 +842,11 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 	case strings.HasPrefix(content, "!agent "):
 		ctx.args = strings.TrimSpace(strings.TrimPrefix(content, "!agent "))
 		b.cmdAgent(ctx)
+	case content == "!thinking":
+		b.cmdThinking(ctx)
+	case strings.HasPrefix(content, "!thinking "):
+		ctx.args = strings.TrimSpace(strings.TrimPrefix(content, "!thinking "))
+		b.cmdThinking(ctx)
 	case content == "!model":
 		b.cmdModel(ctx)
 	case content == "!models":
@@ -1355,6 +1360,9 @@ func buildSlashCommandsWithA2APolicy(a2aEnabled bool, useDefaultMemberPermission
 		{Name: "models", Description: L.Get("cmd.models.desc")},
 		{Name: "agent", Description: L.Get("cmd.agent.desc"), Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: "mode", Description: L.Get("cmd.agent.opt.mode"), Required: false},
+		}},
+		{Name: "thinking", Description: L.Get("cmd.thinking.desc"), Options: []*discordgo.ApplicationCommandOption{
+			{Type: discordgo.ApplicationCommandOptionString, Name: "level", Description: L.Get("cmd.thinking.opt.level"), Required: false},
 		}},
 		{Name: "engine", Description: L.Get("cmd.engine.desc"), Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: "engine", Description: L.Get("cmd.engine.opt.engine"), Required: false, Choices: []*discordgo.ApplicationCommandOptionChoice{
@@ -1949,6 +1957,11 @@ func (b *Bot) handleSlashCommand(ds *discordgo.Session, i *discordgo.Interaction
 				ctx.args = data.Options[0].StringValue()
 			}
 			b.cmdAgent(ctx)
+		case "thinking":
+			if len(data.Options) > 0 {
+				ctx.args = data.Options[0].StringValue()
+			}
+			b.cmdThinking(ctx)
 		case "engine":
 			if len(data.Options) > 0 {
 				ctx.args = data.Options[0].StringValue()

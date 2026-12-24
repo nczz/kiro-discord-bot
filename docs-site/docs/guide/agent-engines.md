@@ -140,9 +140,11 @@ If `OMP_PROFILE` is not configured, OMP uses the default profile. This is intent
 | Recommended default | Yes. | No, opt-in after setup. |
 | Model listing | Can use Kiro fallback paths. | Requires an active ACP session because models come from `session/new`. |
 | Model switching | V2 uses `session/set_model`; V3 uses `session/set_config_option` with `configId=model`. | Uses `session/set_config_option` with `configId=model`. |
+| Thinking level | Available only when the active harness advertises a `thought_level` config option. | `/thinking` discovers the current model-dependent choices and applies the advertised config option ID. |
+| Session capabilities | Optional methods are used only when advertised. | Latest OMP advertises list, resume, close, and unstable fork; the bot records these capabilities and does not assume them for other agents. |
 | Usage metadata | V2 reads `_kiro.dev/metadata`; V3 reads `session_info_update`. Both record credits when metering is present. | USD cost when OMP `usage_update` metadata is present. |
 | Runtime settings | Isolated `KIRO_HOME` and `KIRO_MCP_CONFIG`. | Isolated `--session-dir`, optional `OMP_PROFILE`. |
 | MCP injection | Same bot policy and proxy layer. | Same bot policy and proxy layer. |
 | Best rollout path | Start here. | Enable after Kiro-only operation is stable or when OMP is already part of the team's workflow. |
 
-Use `/doctor` to inspect enabled engines and effective runtime values. Use `/status`, `/model`, and `/usage` after switching engines to confirm the active engine, actual model, and usage attribution.
+Use `/doctor` to inspect enabled engines and effective runtime values. Use `/status`, `/model`, `/thinking`, and `/usage` after switching engines to confirm the active engine, actual model, model-dependent reasoning choices, and usage attribution.

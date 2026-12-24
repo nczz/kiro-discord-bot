@@ -1243,6 +1243,63 @@ func (b *Bot) cmdAgent(ctx cmdCtx) {
 	}
 }
 
+func (b *Bot) cmdThinking(ctx cmdCtx) {
+	var (
+		current string
+		levels  []acp.SessionConfigSelectOption
+		err     error
+	)
+	if ctx.args == "" {
+		if ctx.inThread {
+			current, levels, err = b.manager.ThreadAgentThinkingLevels(ctx.targetID)
+		} else {
+			current, levels, err = b.manager.AgentThinkingLevels(ctx.channelID)
+		}
+		if err != nil {
+			ctx.reply(thinkingCommandError(err))
+			return
+		}
+		var sb strings.Builder
+		sb.WriteString(L.Get("thinking.levels.header"))
+		for _, level := range levels {
+			marker := " "
+			if level.Value == current {
+				marker = "▸"
+			}
+			if level.Description == "" {
+				sb.WriteString(fmt.Sprintf("%s `%s` — %s\n", marker, level.Value, level.Name))
+			} else {
+				sb.WriteString(fmt.Sprintf("%s `%s` — %s: %s\n", marker, level.Value, level.Name, level.Description))
+			}
+		}
+		sb.WriteString(L.Get("thinking.levels.footer"))
+		ctx.reply(sb.String())
+		return
+	}
+
+	if ctx.inThread {
+		err = b.manager.SwitchThreadThinkingLevel(ctx.targetID, ctx.args)
+	} else {
+		err = b.manager.SwitchThinkingLevel(ctx.channelID, ctx.args)
+	}
+	if err != nil {
+		ctx.reply(thinkingCommandError(err))
+		return
+	}
+	ctx.reply(L.Getf("thinking.level_switched", ctx.args))
+}
+
+func thinkingCommandError(err error) string {
+	switch {
+	case errors.Is(err, acp.ErrThinkingLevelUnavailable):
+		return L.Get("thinking.unsupported")
+	case errors.Is(err, channel.ErrNoActiveAgent), errors.Is(err, channel.ErrNoThreadAgent):
+		return L.Get("agent.no_session")
+	default:
+		return L.Get("thinking.level_switch_failed")
+	}
+}
+
 func (b *Bot) cmdModel(ctx cmdCtx) {
 	if ctx.args == "" {
 		// Show current model

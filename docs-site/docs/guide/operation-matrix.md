@@ -20,6 +20,7 @@ Use this matrix before releasing changes that affect agent engines, Discord comm
 | `/model <id>` | Switches channel model dynamically when possible, otherwise restarts. | Respawns thread agent with the model. | Validates through Kiro CLI fallback. | Validates through the active ACP session. |
 | `/agent` | Lists channel agent modes. | Lists thread agent modes. | Requires active session. | Requires active session. |
 | `/agent <id>` | Switches channel agent mode. | Switches thread agent mode. | Uses ACP `session/set_mode`. | Uses ACP `session/set_mode`. |
+| `/thinking [level]` | Lists or switches live session reasoning effort. | Same for the thread agent. | Reports unsupported unless the harness advertises `thought_level`. | Validates and applies the current model-dependent `thought_level` config option. |
 | `/status` | Shows engine, agent version, model, queue, context usage. | Same for thread agent. | Shows active Kiro version/model. | Shows active OMP version/model. |
 | `/usage` | Private guild-wide report: self by default; Manage Guild/Administrator can aggregate all users or select another member. | Same guild-wide scope and permission rules. | Credits come from Kiro metering metadata. | USD cost comes from OMP `usage_update`. |
 | `/usage-history` | Private guild-wide usage-history summary with user/time-range/status/source filters and optional detailed CSV export; self by default, while Manage Guild/Administrator can omit `user` for all users or select another member. | Same guild-wide scope and permission rules. | Reads SQLite usage history. | Reads SQLite usage history. |
@@ -32,7 +33,7 @@ Use this matrix before releasing changes that affect agent engines, Discord comm
 - Run normal tests, vet, build, docs verification, and `git diff --check`.
 - Run Kiro ACP smoke when Kiro behavior changed.
 - Run OMP ACP smoke when OMP behavior changed.
-- In Discord, test `/engine`, `/models`, `/model`, `/agent`, `/status`, `/usage`, `/usage-history`, and `/audit prompt` in both a parent channel and a thread.
+- In Discord, test `/engine`, `/models`, `/model`, `/agent`, `/thinking`, `/status`, `/usage`, `/usage-history`, and `/audit prompt` in both a parent channel and a thread.
 - For WebShare changes, verify `/webshare start`, browser connect, visible `via WebShare` post, selected-user mention, agent prompt, thread action, upload/fetch attachment, `/webshare stop`, and manager `/webshare revoke`.
 - Verify `/doctor` reports every enabled engine, usage SQLite schema/record health, and does not require disabled engines.
 - Verify failed `/engine` switches do not leave partial channel or thread sessions.

@@ -21,6 +21,10 @@ import (
 // pending protocol request completed.
 var ErrAgentProcessExited = errors.New("agent process exited")
 
+// ErrThinkingLevelUnavailable reports that the active ACP session did not
+// advertise a selectable thought-level config option.
+var ErrThinkingLevelUnavailable = errors.New("thinking level is not available")
+
 type kiroSessionInfo struct {
 	Kind            string  `json:"kind"`
 	UsagePercentage float64 `json:"usagePercentage"`
@@ -1075,6 +1079,31 @@ func (a *Agent) ConfigOptions() []SessionConfigOption {
 	return out
 }
 
+// ThinkingLevels returns the active value and advertised choices for the
+// thought-level config category. The config option ID is deliberately not
+// assumed: ACP agents may rename it while retaining the standard category.
+func (a *Agent) ThinkingLevels() (string, []SessionConfigSelectOption, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessResult == nil {
+		return "", nil, false
+	}
+	for _, option := range a.sessResult.ConfigOptions {
+		category := option.Category
+		if category == "" {
+			category = option.ID
+		}
+		if category == "thought_level" && option.Type == "select" {
+			levels := option.SelectValues()
+			if len(levels) == 0 {
+				return "", nil, false
+			}
+			return option.currentString(), levels, true
+		}
+	}
+	return "", nil, false
+}
+
 // AvailableCommands returns a snapshot of commands advertised for the session.
 func (a *Agent) AvailableCommands() []AvailableCommand {
 	a.mu.Lock()
@@ -1143,6 +1172,13 @@ func (a *Agent) SupportsCloseSession() bool {
 // SupportsListSessions returns true if session/list is advertised.
 func (a *Agent) SupportsListSessions() bool {
 	return a.SupportsSessionCapability("list")
+}
+
+// SupportsForkSession returns true if the optional ACP session fork capability
+// is advertised. The wire method remains capability-gated because it is still
+// unstable in ACP v1.
+func (a *Agent) SupportsForkSession() bool {
+	return a.SupportsSessionCapability("fork")
 }
 
 // MCPReadyServers returns MCP servers reported as initialized by the agent.
@@ -1648,6 +1684,48 @@ func (a *Agent) SetConfigOption(configID string, value interface{}) error {
 		a.updateConfigOptionValue(configID, value)
 	}
 	return nil
+}
+
+// SetThinkingLevel updates the advertised thought-level config option after
+// validating the value against the current, model-dependent choice list.
+func (a *Agent) SetThinkingLevel(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("thinking level is empty")
+	}
+
+	a.mu.Lock()
+	var option *SessionConfigOption
+	if a.sessResult != nil {
+		for i := range a.sessResult.ConfigOptions {
+			candidate := &a.sessResult.ConfigOptions[i]
+			category := candidate.Category
+			if category == "" {
+				category = candidate.ID
+			}
+			if category == "thought_level" && candidate.Type == "select" {
+				copy := *candidate
+				copy.Options = append(json.RawMessage(nil), candidate.Options...)
+				option = &copy
+				break
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	if option == nil {
+		return ErrThinkingLevelUnavailable
+	}
+	levels := option.SelectValues()
+	if len(levels) == 0 {
+		return ErrThinkingLevelUnavailable
+	}
+	for _, level := range levels {
+		if level.Value == value {
+			return a.SetConfigOption(option.ID, value)
+		}
+	}
+	return fmt.Errorf("unknown thinking level %q", value)
 }
 
 // SetModel switches the model for the current session via the active dialect.

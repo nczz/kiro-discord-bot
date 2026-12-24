@@ -133,6 +133,9 @@ type ThreadAgentLimitError struct {
 
 var ErrNoThreadAgent = errors.New("no active or saved thread agent")
 
+// ErrNoActiveAgent reports that a channel has no live ACP process.
+var ErrNoActiveAgent = errors.New("no active agent")
+
 // ErrNoSavedSession reports that a Discord target has no persisted ACP session id.
 var ErrNoSavedSession = errors.New("no saved session")
 
@@ -2572,6 +2575,59 @@ func (m *Manager) ThreadAgentModes(threadID string) (current string, modes []acp
 		return "", nil
 	}
 	return entry.agent.CurrentModeID(), entry.agent.AvailableModes()
+}
+
+// AgentThinkingLevels returns the current thought level and model-dependent
+// choices advertised by the live channel ACP session.
+func (m *Manager) AgentThinkingLevels(channelID string) (string, []acp.SessionConfigSelectOption, error) {
+	m.mu.Lock()
+	agent, ok := m.agents[channelID]
+	m.mu.Unlock()
+	if !ok || agent == nil || !agent.IsAlive() {
+		return "", nil, ErrNoActiveAgent
+	}
+	current, levels, supported := agent.ThinkingLevels()
+	if !supported {
+		return "", nil, acp.ErrThinkingLevelUnavailable
+	}
+	return current, levels, nil
+}
+
+// ThreadAgentThinkingLevels returns thought-level state for a live thread ACP session.
+func (m *Manager) ThreadAgentThinkingLevels(threadID string) (string, []acp.SessionConfigSelectOption, error) {
+	m.mu.Lock()
+	entry, ok := m.threadAgents[threadID]
+	m.mu.Unlock()
+	if !ok || entry.agent == nil || !entry.agent.IsAlive() {
+		return "", nil, ErrNoThreadAgent
+	}
+	current, levels, supported := entry.agent.ThinkingLevels()
+	if !supported {
+		return "", nil, acp.ErrThinkingLevelUnavailable
+	}
+	return current, levels, nil
+}
+
+// SwitchThinkingLevel validates and applies a channel session thought level.
+func (m *Manager) SwitchThinkingLevel(channelID, level string) error {
+	m.mu.Lock()
+	agent, ok := m.agents[channelID]
+	m.mu.Unlock()
+	if !ok || agent == nil || !agent.IsAlive() {
+		return ErrNoActiveAgent
+	}
+	return agent.SetThinkingLevel(level)
+}
+
+// SwitchThreadThinkingLevel validates and applies a thread session thought level.
+func (m *Manager) SwitchThreadThinkingLevel(threadID, level string) error {
+	m.mu.Lock()
+	entry, ok := m.threadAgents[threadID]
+	m.mu.Unlock()
+	if !ok || entry.agent == nil || !entry.agent.IsAlive() {
+		return ErrNoThreadAgent
+	}
+	return entry.agent.SetThinkingLevel(level)
 }
 
 func modelDisplay(model string) string {

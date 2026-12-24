@@ -43,6 +43,8 @@ In `folded` mode, streamed ACP thought chunks are reconstructed into a bounded r
 | `/models` | List available models. Kiro can fall back to `kiro-cli`; OMP requires the channel/thread agent to be running because models come from ACP `session/new`. |
 | `/agent` | List available modes for the current channel/thread agent. |
 | `/agent <mode-id>` | Switch agent mode, such as planner/guide modes or OMP modes advertised by the active ACP session. |
+| `/thinking` | List the reasoning-effort levels advertised by the active ACP session. |
+| `/thinking <level>` | Switch reasoning effort after validating the current, model-dependent choice list. OMP advertises this as the `thought_level` config category; unsupported agents fail closed. |
 | `/engine` | Show the current agent engine (kiro/omp) and which engines are enabled. |
 | `/engine <kiro_or_omp>` | Switch the engine for this channel/thread (only engines listed in `AGENT_ENGINES_ENABLED`). Starts a fresh session on the new engine; recent conversation context is replayed. |
 

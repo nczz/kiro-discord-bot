@@ -36,4 +36,4 @@ Runtime 時，每個 agent 只會透過 ACP `mcpServers` 收到目前 Discord �
 
 ## Audit 與私密管理回應
 
-`/mcp manage`、`/cwd`、`/status`、`/usage`、`/doctor`、`/audit`、`/models`、`/memory`、`/flashmemory` 等操作或敏感查詢，會在 Discord 支援時使用 ephemeral private response。Audit prompt 調查的最終報告也會私密回覆。
+`/mcp manage`、`/cwd`、`/status`、`/usage`、`/doctor`、`/audit`、`/models`、`/thinking`、`/memory`、`/flashmemory` 等操作或敏感查詢，會在 Discord 支援時使用 ephemeral private response。Audit prompt 調查的最終報告也會私密回覆。

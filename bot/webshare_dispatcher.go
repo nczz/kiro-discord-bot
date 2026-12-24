@@ -957,7 +957,7 @@ func webshareCommandAvailability(name string) (allowed bool, known bool) {
 	switch name {
 	case "cron-list", "cron-run", "remind", "usage-history", "status", "cancel", "interrupt", "restart", "reset", "compact", "clear":
 		return true, true
-	case "help", "usage", "pause", "back", "silent", "thread", "model", "models", "engine", "close", "close-thread", "start", "cwd", "doctor", "audit", "mcp", "skill", "steering", "a2a", "webhook", "agent", "resume", "session", "memory", "flashmemory", "cron", "cron-prompt":
+	case "help", "usage", "pause", "back", "silent", "thread", "model", "models", "engine", "close", "close-thread", "start", "cwd", "doctor", "audit", "mcp", "skill", "steering", "a2a", "webhook", "agent", "thinking", "resume", "session", "memory", "flashmemory", "cron", "cron-prompt":
 		return false, true
 	default:
 		return false, false

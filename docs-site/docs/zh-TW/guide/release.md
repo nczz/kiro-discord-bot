@@ -48,7 +48,7 @@ Tag 前確認：
 - `AGENT_ENGINE` 預設為 `kiro`，`AGENT_ENGINES_ENABLED` 只控制 `/engine` 可切換的清單。
 - Kiro 與 OMP runtime isolation 都已文件化：`DATA_DIR/kiro-agent-runtime` 與 `DATA_DIR/omp-agent-runtime/sessions`。
 - `OMP_PROFILE` 沒有被描述成必填；若使用，必須由執行 bot 的同一個 OS service user 先完成認證。
-- `/status`、`/models`、`/model`、`/agent`、`/usage`、`/audit prompt`、MCP policy、cron 與 thread agents 都有針對變更的 engine path 做測試或 release smoke check。
+- `/status`、`/models`、`/model`、`/agent`、`/thinking`、`/usage`、`/audit prompt`、MCP policy、cron 與 thread agents 都有針對變更的 engine path 做測試或 release smoke check。
 
 ## 3. Tag and Push
 
@@ -110,7 +110,7 @@ macOS launchd hosts：
 - 如果 MCP 有變更，開 `/mcp manage` 掃描 configured server。
 - 如果 cron 有變更，跑一個安全的 `/cron-run`。
 - 如果 thread 行為有變更，開新任務並在 thread 內延續。
-- 如果 engine 行為有變更，在每個 enabled engine 的 channel/thread scope 測 `/engine`、`/models`、`/model`、`/agent`、`/status` 與 `/usage`。
+- 如果 engine 行為有變更，在每個 enabled engine 的 channel/thread scope 測 `/engine`、`/models`、`/model`、`/agent`、`/thinking`、`/status` 與 `/usage`。
 - 如果 A2A NATS 有變更或正在啟用，請完成 [A2A NATS rollout gates](../../guide/a2a-nats-rollout.md)：local two-bot smoke、same-channel co-present smoke、cross-server proxy smoke、NATS restart smoke、credential revocation smoke 與 rollback smoke。
 
 完整 channel/thread 與 Kiro/OMP checklist 請使用 [操作矩陣](operation-matrix.md)。
