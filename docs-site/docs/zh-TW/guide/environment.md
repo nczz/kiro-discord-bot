@@ -105,7 +105,7 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 - `TRUST_ALL_TOOLS=true` 會核准 ACP server permission request。`TRUST_TOOLS` 只會傳給 Kiro V2 作為 launch-time tool allowlist；Kiro V3 與 OMP 絕不因為它非空就給予 blanket client-side approval。兩者都不會取代 Discord command ACL 或 MCP channel policy。
 - `BOT_GM_USER_IDS` 會授予指定 Discord user ID 完整 bot 管理權限。設定後，管理型 slash commands 會移除 Discord 預設的 Manage Channels gate，改由 bot 自行套用 GM 白名單；非管理者仍會收到 bot 內部權限拒絕。
 - Usage limit 會在新 agent 工作開始前，比對每個非 GM 使用者目前的 effective USD 用量。OMP 的 USD cost 直接計入；Kiro credits 以 `credits * USAGE_CREDIT_USD_RATE` 換算。只要任一 USD limit 有設定，`USAGE_CREDIT_USD_RATE` 必須是 finite 且大於 `0`。
-- `PREFLIGHT_MODE=skip` 是停用 ACP preflight 的明確方式。`SKIP_PREFLIGHT` 是相容性設定，只要非空就會跳過 preflight。
+- Production service 應設定 `PREFLIGHT_MODE=strict`；任一 enabled engine 失敗時，會在 Discord Gateway 啟動前退出。`warn` 是開發預設，會允許錯誤延後到每次 request 才出現。`PREFLIGHT_MODE=skip` 是停用 ACP preflight 的明確方式；`SKIP_PREFLIGHT` 僅為相容性設定，只要非空就會跳過 preflight。
 
 - WebShare 使用兩個 processes：bot 會把 durable share state 放在 `DATA_DIR/webshare`，relay 只提供 static assets 並轉送 encrypted WebSocket frames。
 - `WEBSHARE_PUBLIC_BASE_URL` 必須符合 browser-facing HTTPS origin。`WEBSHARE_RELAY_URL` 應指向 relay origin，通常是同一 origin 的 `wss://`；bot 會為每個 host WebSocket 附加 `/r/<room>`。

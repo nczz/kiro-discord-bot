@@ -79,18 +79,21 @@ Release 尚未存在、仍是 draft，或 artifacts 尚未可用前，不要部�
 
 Systemd hosts：
 
-1. 下載 release archive。
-2. 備份目前 binaries。
-3. 停止 service。
-4. 替換 binaries。
-5. 啟動 service。
-6. 檢查 logs 與 `/doctor`。
+1. 下載 release archive，並用 `checksums.txt` 驗證。
+2. Stage 新 binaries，不先覆蓋正在執行的版本。
+3. 載入 service environment，並以 service user 對 staged binary 執行 `kiro-discord-bot --version`、`kiro-discord-bot preflight` 與 `kiro-discord-bot deployment-drain-check`。
+4. 備份目前 KDB binaries 與本次要升級的每個 enabled Kiro/OMP binary，記錄版本及 hash。
+5. Drain gate 通過後才停止 service。
+6. 原子替換完整 compatibility set。
+7. 啟動 service。
+8. 驗證 startup version、strict preflight、logs、`/doctor`、restart count 與 one-gateway invariant。
 
 macOS launchd hosts：
 
-1. 替換 local install directory 下的 binaries。
-2. 保留 `.env`、data 與 launchd plist。
-3. 重啟前先重新簽署替換後的 Darwin binaries，避免 macOS AppleSystemPolicy 殺掉 MCP child process，導致 agent 只看到 `Transport closed`：
+1. 驗證 archive checksum，將 binaries stage 到 local install directory，並保留 `.env`、data 與 launchd plist。
+2. 載入 LaunchAgent environment，對 staged binary 執行 `kiro-discord-bot --version`、`kiro-discord-bot preflight` 與 `kiro-discord-bot deployment-drain-check`；不得開啟第二個 Gateway runtime。
+3. 備份目前 KDB binaries 與本次要升級的每個 enabled Kiro/OMP binary。
+4. 重啟前先重新簽署替換後的 Darwin binaries，避免 macOS AppleSystemPolicy 殺掉 MCP child process，導致 agent 只看到 `Transport closed`：
 
    ```bash
    for bin in kiro-discord-bot mcp-discord mcp-media mcp-discord-server mcp-media-server; do
@@ -99,8 +102,8 @@ macOS launchd hosts：
    ```
 
    請在 install directory 內、複製 release binaries 後執行；簽署會改變已安裝檔案 hash，所以需要和 release asset 比對時要先比對再簽。
-4. `launchctl kickstart -k` service。
-5. 確認 `Bot running as ...`、`/doctor`，且在有啟用 `mcp-discord` 時執行 MCP smoke，例如 `/mcp manage` 或簡單 agent reply。
+5. `launchctl kickstart -k` service。
+6. 確認 `Bot running as ...`、strict preflight、`/doctor`，且在有啟用 `mcp-discord` 時執行 MCP smoke，例如 `/mcp manage` 或簡單 agent reply。
 
 ## 6. Post-deploy Checks
 
@@ -118,9 +121,9 @@ macOS launchd hosts：
 
 ## 7. Rollback
 
-新 release 通過 live checks 前，保留上一版 binaries。Rollback 只應還原 binaries；不要刪除 `DATA_DIR`、Docker volumes、`.kiro/` 或 `.env`。
+新 release 通過 live checks 前，保留上一版 binaries。若只更新 KDB，還原上一版 KDB release binaries；若 KDB 與 agent CLI 一起跨越文件支援邊界，必須還原完整 compatibility set：KDB 加上該次交易中變更的每個 Kiro/OMP binary。不得 rollback auth/config/data directories，也不要刪除 `DATA_DIR`、Docker volumes、`.kiro/` 或 `.env`。
 
-A2A rollback 時，將 `NATS_URL=""`，restart 或 drain bot，保留 `DATA_DIR` 下的 A2A stores/audit rows 供 postmortem，執行 `/doctor`，並驗證簡單的非 A2A Discord reply。
+還原後先執行 standalone preflight，再啟動 service。A2A rollback 時，將 `NATS_URL=""`，restart 或 drain bot，保留 `DATA_DIR` 下的 A2A stores/audit rows 供 postmortem，執行 `/doctor`，並驗證簡單的非 A2A Discord reply。
 
 Rollback 後重啟 service 並跑 `/doctor`。
 
@@ -137,4 +140,4 @@ omp update
 omp --version
 ```
 
-任一 agent CLI 升級後都要重啟 bot，讓 preflight 與後續 agent sessions 使用新的 binary。重啟後執行 `/doctor` 驗證 enabled engines。
+不要在 bot 運行中直接替換 agent CLI，否則新 channel/thread 可能在 rollout 完成前啟動已變更的 binary。先 stage 新 KDB 與 agent CLI，以 service user 執行 standalone preflight，drain 後在 service 停止期間替換完整 compatibility set。任一 agent CLI 升級後都要重啟 bot，讓 strict startup preflight 與後續 agent sessions 使用新的 binary。重啟後執行 `/doctor` 驗證 enabled engines。

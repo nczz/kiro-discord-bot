@@ -25,7 +25,7 @@ macOS 建議用 LaunchAgent，明確透過 shell source `.env` 後執行 release
 
 ## Linux systemd
 
-Linux host 使用 service unit 設定 `WorkingDirectory`、`EnvironmentFile` 與 release binary 路徑。先 build/test，再 stop service、替換 binary、start service，最後用 `/doctor` 驗證。
+Linux host 使用 service unit 設定 `WorkingDirectory`、`EnvironmentFile` 與 release binary 路徑。Production 環境應設定 `PREFLIGHT_MODE=strict`，並明確設定 `KIRO_AGENT_ENGINE=v2`；只有通過 release smoke 才切換 V3。先 build/test，再 stop service、替換 binary、start service，最後用 `/doctor` 驗證。
 
 Gateway watchdog 預設啟用。請保留 service manager restart policy，讓無法復原的 Discord Gateway 僵死轉為乾淨的 process restart：
 
@@ -42,13 +42,13 @@ StartLimitBurst=5
 
 ### 替換 binary 前先 drain
 
-仍有已接受的 agent 任務正在排隊或執行時，不得停止服務。先載入 service 使用的相同環境，並在 `systemctl stop` 前立即執行 repository gate：
+仍有已接受的 agent 任務正在排隊或執行時，不得停止服務。先載入 service 使用的相同環境，並在 `systemctl stop` 前立即執行 release binary 內建 gate：
 
 ```bash
 set -a
 . ./.env
 set +a
-scripts/deployment-drain-check.sh
+./kiro-discord-bot deployment-drain-check
 sudo systemctl stop kiro-discord-bot
 ```
 
@@ -87,4 +87,11 @@ tag 或部署 release 前，先執行：
 scripts/release-preflight.sh
 ```
 
-若有修改 ACP、MCP policy、bot tools、cron 或部署行為，請執行 [Release Runbook](release.html) 中對應的 smoke checks。
+停止 production service 前，使用 service environment 對 staged release binary 驗證實際 enabled-engine 組合；此命令不會開啟第二個 Discord Gateway：
+
+```bash
+./kiro-discord-bot --version
+./kiro-discord-bot preflight
+```
+
+KDB 與跨越文件支援邊界的 agent CLI 必須視為同一個 compatibility set：一起 stage、一起驗證、保留兩者舊 binary，失敗時一起 rollback。若有修改 ACP、MCP policy、bot tools、cron 或部署行為，請執行 [Release Runbook](release.html) 中對應的 smoke checks。

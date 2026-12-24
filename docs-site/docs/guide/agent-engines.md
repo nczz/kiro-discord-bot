@@ -40,6 +40,8 @@ For a Kiro-only deployment, leave OMP disabled. Existing installations remain on
 
 Last validated: 2026-12-24. The minimum is a support boundary, not a runtime semver gate. The bot uses capability negotiation and real preflight instead of enabling behavior from version strings. Releases between the minimum and latest validated versions are expected to retain their ACP v1 contract, but are not individually guaranteed. Versions newer than the latest validated release require the same Kiro V2, Kiro V3, or OMP real-runtime smoke before production rollout.
 
+Upgrade KDB before assuming a newer agent CLI is supported. If the installed KDB predates the adapter required by the target CLI, stage KDB and the CLI together, run the staged KDB's standalone `preflight` command as the service user, and cut over or roll back the complete compatibility set while the service is stopped. Production services should use `PREFLIGHT_MODE=strict`; `warn` is a development default, not a rollout success signal.
+
 ### Kiro V2 and V3 harnesses
 
 Kiro's V2 and V3 harnesses both negotiate ACP protocol version 1. The bot therefore selects a dedicated adapter with `KIRO_AGENT_ENGINE` instead of guessing from the protocol response.

@@ -85,18 +85,21 @@ Do not deploy a new tag until the release exists, is not a draft, and the artifa
 
 For systemd hosts:
 
-1. Download the release archive.
-2. Backup current binaries.
-3. Stop the service.
-4. Replace binaries.
-5. Start the service.
-6. Verify logs and `/doctor`.
+1. Download the release archive and verify it against `checksums.txt`.
+2. Stage the new binaries without replacing the running set.
+3. Source the service environment and run the staged `kiro-discord-bot --version`, `kiro-discord-bot preflight`, and `kiro-discord-bot deployment-drain-check` commands as the service user.
+4. Backup the current KDB binaries and every enabled Kiro/OMP binary being upgraded, including their versions and hashes.
+5. Stop the service only after the drain gate passes.
+6. Atomically replace the compatibility set.
+7. Start the service.
+8. Verify startup version, strict preflight, logs, `/doctor`, restart count, and the one-gateway invariant.
 
 For macOS launchd hosts:
 
-1. Replace binaries under the local install directory.
-2. Keep `.env`, data, and launchd plist intact.
-3. Re-sign the replaced Darwin binaries before restart so macOS AppleSystemPolicy does not kill MCP child processes with `Transport closed`:
+1. Verify the archive checksum, stage binaries under the local install directory, and keep `.env`, data, and launchd plist intact.
+2. Source the LaunchAgent environment and run the staged `kiro-discord-bot --version`, `kiro-discord-bot preflight`, and `kiro-discord-bot deployment-drain-check` commands without starting another Gateway runtime.
+3. Backup the current KDB binaries and every enabled Kiro/OMP binary being upgraded.
+4. Re-sign the replaced Darwin binaries before restart so macOS AppleSystemPolicy does not kill MCP child processes with `Transport closed`:
 
    ```bash
    for bin in kiro-discord-bot mcp-discord mcp-media mcp-discord-server mcp-media-server; do
@@ -105,8 +108,8 @@ For macOS launchd hosts:
    ```
 
    Run this from the install directory after copying the release binaries; signing changes the installed file hash, so compare hashes before signing when you need release-asset parity.
-4. `launchctl kickstart -k` the service.
-5. Confirm `Bot running as ...`, `/doctor`, and an MCP smoke such as `/mcp manage` or a simple agent reply when `mcp-discord` is enabled.
+5. `launchctl kickstart -k` the service.
+6. Confirm `Bot running as ...`, strict preflight, `/doctor`, and an MCP smoke such as `/mcp manage` or a simple agent reply when `mcp-discord` is enabled.
 
 ## 6. Post-deploy Checks
 
@@ -124,9 +127,9 @@ Use the [Operation Matrix](operation-matrix.md) for the full channel/thread and 
 
 ## 7. Rollback
 
-Keep previous binaries until the new release has passed live checks. A rollback should restore binaries only; do not delete `DATA_DIR`, Docker volumes, `.kiro/`, or `.env`.
+Keep previous binaries until the new release has passed live checks. When only KDB changed, restore the previous KDB release binaries. When KDB and an agent CLI crossed a documented support boundary together, restore the complete compatibility set: KDB plus every Kiro/OMP binary changed in that transaction. Never roll back auth/config/data directories, and do not delete `DATA_DIR`, Docker volumes, `.kiro/`, or `.env`.
 
-For A2A rollback, set `NATS_URL=""`, restart or drain the bot, keep A2A stores/audit rows under `DATA_DIR` for postmortem, run `/doctor`, and verify a simple non-A2A Discord reply.
+After restoring the set, run standalone preflight before starting the service. For A2A rollback, set `NATS_URL=""`, restart or drain the bot, keep A2A stores/audit rows under `DATA_DIR` for postmortem, run `/doctor`, and verify a simple non-A2A Discord reply.
 
 After any rollback, restart the service and run `/doctor`.
 
@@ -143,4 +146,4 @@ omp update
 omp --version
 ```
 
-Restart the bot after any agent CLI upgrade so preflight and future agent sessions use the new binary. Run `/doctor` after restart to verify the enabled engines.
+Do not replace an agent CLI underneath a running bot because a new channel or thread may spawn the changed binary before rollout is complete. Stage the new KDB and agent CLI, run standalone preflight as the service user, drain, then replace the compatibility set while the service is stopped. Any agent CLI upgrade requires a bot restart so strict startup preflight and future agent sessions use the new binary. Run `/doctor` after restart to verify every enabled engine.

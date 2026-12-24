@@ -40,6 +40,8 @@ Kiro-only 部署請讓 OMP 保持停用。既有安裝會維持保守的 Kiro V2
 
 最後驗證日期：2026-12-24。最低版本是支援邊界，不是 runtime semver gate。Bot 透過 capability negotiation 與真實 preflight 判定，而不是依 version string 啟用行為。最低與最新驗證版本之間的 releases 預期維持 ACP v1 contract，但不逐版保證；高於最新驗證版本者，production rollout 前必須完成相同的 Kiro V2、Kiro V3 或 OMP 真實 runtime smoke。
 
+不能只因升級 agent CLI 就假設既有 KDB 已支援。若目前 KDB 早於目標 CLI 所需 adapter，應一起 stage KDB 與 CLI，以 service user 執行 staged KDB 的 standalone `preflight`，並在 service 停止期間將完整 compatibility set 一起 cut over 或 rollback。Production service 應使用 `PREFLIGHT_MODE=strict`；`warn` 是開發預設，不是 rollout 成功證據。
+
 ### Kiro V2 與 V3 harness
 
 Kiro V2 與 V3 harness 都協商 ACP protocol version 1。因此 bot 透過 `KIRO_AGENT_ENGINE` 選擇專用 adapter，不會從 protocol response 猜測 generation。

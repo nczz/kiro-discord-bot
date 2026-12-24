@@ -378,6 +378,33 @@ Verification:
 - English and Traditional Chinese installation, engine, release, and contributing pages carry the same policy.
 - `docs-site` verification checks generated navigation and links. Release smoke remains the evidence required to advance a latest-validated version.
 
+### Agent CLI Upgrades Are Compatibility-Set Transactions
+
+Decision:
+
+- A production upgrade that crosses an adapter support boundary treats KDB and every changed Kiro/OMP binary as one compatibility set.
+- The staged KDB runs standalone preflight with the service user's exact environment before the old Discord Gateway is stopped. Production startup uses `PREFLIGHT_MODE=strict`; `warn` is not release evidence.
+- Drain, backup, cutover, and rollback apply to the complete compatibility set. Authentication, runtime data, MCP policy, and agent profile directories are preserved.
+
+Context:
+
+- KDB `2.38.3` launched `kiro-cli acp` without an explicit Kiro harness. Kiro 3.x could auto-select a harness while the bot continued using V2-only flags and session behavior.
+- Replacing an agent CLI under a running bot allows a new channel or thread to spawn the new binary before deployment has completed.
+- Startup with warn-mode preflight can leave the Discord Gateway healthy while an enabled engine is unusable.
+
+Rejected alternatives:
+
+- Runtime semver branching was rejected because ACP major negotiation and advertised capabilities are authoritative.
+- Updating every agent CLI before KDB was rejected because the old adapter may not drive the new CLI deterministically.
+- Updating KDB first on a host below its minimum CLI boundary was rejected because strict startup would correctly fail.
+- Rolling back only KDB or only the agent CLI was rejected because it can recreate the incompatible pair.
+
+Verification:
+
+- Release validation runs exact-binary Kiro V2, Kiro V3, and OMP prompt smokes.
+- The release binary exposes `--version`, standalone `preflight`, and `deployment-drain-check` commands that do not start a Discord Gateway.
+- Deployment evidence records archive checksum, prior and new binary versions, strict preflight, startup banner, restart count, `/doctor`, and the one-gateway invariant.
+
 ### ACP Major Versions Fail Closed Before Session Setup
 
 Decision:

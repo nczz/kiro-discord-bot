@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -22,6 +23,12 @@ import (
 )
 
 func main() {
+	if handled, err := runOperationalCommand(os.Args[1:], os.Stdout); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp-proxy" {
 		cfg, err := mcpproxy.LoadConfigFromEnv()
 		if err != nil {
@@ -44,7 +51,9 @@ func main() {
 
 	// Engine-aware preflight: check each enabled engine's binary/auth/ACP
 	// handshake. A pure-omp runtime never references kiro-cli.
-	runPreflight(cfg)
+	if err := runPreflight(cfg); err != nil {
+		log.Fatalf("[preflight] FATAL: %v — use warn or skip only if you accept delayed per-request failures", err)
+	}
 
 	log.Printf("kiro-discord-bot %s starting", Version)
 	a2aNode, err := a2a.Connect(context.Background(), a2a.NodeConfig{
@@ -242,9 +251,20 @@ func enabledEngineSpecs(cfg *Config) []engineSpec {
 	return out
 }
 
+// runPreflightChecks validates every enabled engine with the same runtime
+// options used by the bot. It never starts a Discord Gateway runtime.
+func runPreflightChecks(cfg *Config) error {
+	for _, eng := range enabledEngineSpecs(cfg) {
+		if err := acp.PreflightCheckWithOptions(eng.binary, preflightAgentOptions(cfg, eng.dialect)); err != nil {
+			return fmt.Errorf("%s: %w", eng.name, err)
+		}
+	}
+	return nil
+}
+
 // runPreflight checks each enabled engine. PREFLIGHT_MODE=strict|fatal fails on
 // any enabled engine's failure; warn (default) logs and continues; skip bypasses.
-func runPreflight(cfg *Config) {
+func runPreflight(cfg *Config) error {
 	mode := strings.ToLower(strings.TrimSpace(cfg.PreflightMode))
 	if os.Getenv("SKIP_PREFLIGHT") != "" {
 		mode = "skip"
@@ -252,7 +272,7 @@ func runPreflight(cfg *Config) {
 	switch mode {
 	case "skip", "off", "false":
 		log.Printf("[preflight] skipped")
-		return
+		return nil
 	case "", "warn", "strict", "fatal":
 	default:
 		log.Printf("[preflight] unknown PREFLIGHT_MODE=%q, using warn", cfg.PreflightMode)
@@ -265,8 +285,9 @@ func runPreflight(cfg *Config) {
 			continue
 		}
 		if fatal {
-			log.Fatalf("[preflight] FATAL (%s): %v — set PREFLIGHT_MODE=warn or skip only if you accept delayed per-request failures", eng.name, err)
+			return fmt.Errorf("%s: %w", eng.name, err)
 		}
 		log.Printf("[preflight] WARNING (%s): %v — agent may be unavailable, errors will surface per-request", eng.name, err)
 	}
+	return nil
 }

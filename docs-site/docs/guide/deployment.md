@@ -25,7 +25,7 @@ For macOS, run the bot as a LaunchAgent with an explicit shell command that sour
 
 ## Linux systemd
 
-For Linux hosts, use a service unit with `WorkingDirectory`, `EnvironmentFile`, and an executable path pointing at the installed release binary. Build and test first, then stop the service, replace binaries, start it, and verify with `/doctor`.
+For Linux hosts, use a service unit with `WorkingDirectory`, `EnvironmentFile`, and an executable path pointing at the installed release binary. Production environments should set `PREFLIGHT_MODE=strict` and an explicit `KIRO_AGENT_ENGINE=v2` unless V3 has passed the release smoke. Build and test first, then stop the service, replace binaries, start it, and verify with `/doctor`.
 
 The gateway watchdog is enabled by default. Keep the service manager restart policy enabled so unrecoverable Discord Gateway stalls become a clean process restart:
 
@@ -42,13 +42,13 @@ StartLimitBurst=5
 
 ### Drain Before Replacing the Binary
 
-Do not stop the service while accepted agent jobs are still queued or active. Source the same environment used by the service and run the repository gate immediately before `systemctl stop`:
+Do not stop the service while accepted agent jobs are still queued or active. Source the same environment used by the service and run the gate built into the release binary immediately before `systemctl stop`:
 
 ```bash
 set -a
 . ./.env
 set +a
-scripts/deployment-drain-check.sh
+./kiro-discord-bot deployment-drain-check
 sudo systemctl stop kiro-discord-bot
 ```
 
@@ -87,4 +87,11 @@ Before tagging or deploying a release, run:
 scripts/release-preflight.sh
 ```
 
-When touching ACP, MCP policy, bot tools, cron, or deployment behavior, run the relevant smoke checks described in the [Release Runbook](release.html).
+Before stopping a production service, use the staged release binary with the service environment to verify the exact enabled-engine set without opening another Discord Gateway:
+
+```bash
+./kiro-discord-bot --version
+./kiro-discord-bot preflight
+```
+
+Treat KDB and any agent CLI crossing a documented support boundary as one compatibility set: stage and verify them together, retain both previous binaries, and roll both back if the new set fails. When touching ACP, MCP policy, bot tools, cron, or deployment behavior, run the relevant smoke checks described in the [Release Runbook](release.html).

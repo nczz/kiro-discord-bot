@@ -38,6 +38,34 @@ func TestPreflightAgentOptionsPreservesPermissionPolicy(t *testing.T) {
 	}
 }
 
+func TestRunPreflightStrictReturnsEnabledEngineFailure(t *testing.T) {
+	t.Setenv("SKIP_PREFLIGHT", "")
+	cfg := &Config{
+		AgentEngine:     "kiro",
+		KiroCLIPath:     t.TempDir() + "/missing-kiro-cli",
+		KiroAgentEngine: acp.KiroAgentEngineV2,
+		DataDir:         t.TempDir(),
+		PreflightMode:   "strict",
+	}
+	if err := runPreflight(cfg); err == nil {
+		t.Fatal("strict preflight passed with a missing enabled engine")
+	}
+}
+
+func TestRunPreflightWarnAllowsDelayedFailure(t *testing.T) {
+	t.Setenv("SKIP_PREFLIGHT", "")
+	cfg := &Config{
+		AgentEngine:     "kiro",
+		KiroCLIPath:     t.TempDir() + "/missing-kiro-cli",
+		KiroAgentEngine: acp.KiroAgentEngineV2,
+		DataDir:         t.TempDir(),
+		PreflightMode:   "warn",
+	}
+	if err := runPreflight(cfg); err != nil {
+		t.Fatalf("warn preflight returned %v", err)
+	}
+}
+
 func TestLoadConfigKiroAgentEngine(t *testing.T) {
 	t.Setenv("DISCORD_TOKEN", "token")
 	t.Setenv("KIRO_AGENT_ENGINE", "")
