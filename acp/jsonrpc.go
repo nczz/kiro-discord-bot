@@ -237,11 +237,18 @@ func (t *Transport) ReadLoop() error {
 	return scanErr
 }
 
+// RequestError is serialized as a JSON-RPC error response for an agent-to-client
+// request that the client cannot safely serve.
+type RequestError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 func defaultRequestResult(method string, params json.RawMessage) interface{} {
 	if method == MethodRequestPermission {
 		return DenyRequestResult(params)
 	}
-	return map[string]interface{}{}
+	return RequestError{Code: -32601, Message: "Method not found"}
 }
 
 // ApproveRequestResult is the ACP permission result used when a server-initiated
@@ -298,9 +305,6 @@ func selectPermissionOption(params json.RawMessage, allow bool) string {
 			return opt.OptionID
 		}
 	}
-	if len(req.Options) > 0 && allow {
-		return req.Options[0].OptionID
-	}
 	return ""
 }
 
@@ -326,11 +330,21 @@ func (t *Transport) closeError() error {
 }
 
 func (t *Transport) respond(id int64, result interface{}) {
-	data, err := json.Marshal(struct {
-		JSONRPC string      `json:"jsonrpc"`
-		ID      int64       `json:"id"`
-		Result  interface{} `json:"result"`
-	}{JSONRPC: "2.0", ID: id, Result: result})
+	var data []byte
+	var err error
+	if rpcErr, ok := result.(RequestError); ok {
+		data, err = json.Marshal(struct {
+			JSONRPC string       `json:"jsonrpc"`
+			ID      int64        `json:"id"`
+			Error   RequestError `json:"error"`
+		}{JSONRPC: "2.0", ID: id, Error: rpcErr})
+	} else {
+		data, err = json.Marshal(struct {
+			JSONRPC string      `json:"jsonrpc"`
+			ID      int64       `json:"id"`
+			Result  interface{} `json:"result"`
+		}{JSONRPC: "2.0", ID: id, Result: result})
+	}
 	if err != nil {
 		return
 	}

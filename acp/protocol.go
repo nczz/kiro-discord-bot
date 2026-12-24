@@ -16,8 +16,9 @@ const (
 	MethodSetMode           = "session/set_mode"
 	MethodRequestPermission = "session/request_permission"
 	// omp ACP dialect methods/notifications (omp 16.x).
-	MethodSetConfigOption = "session/set_config_option" // omp model/mode setter
-	NotifUsageUpdate      = "usage_update"              // omp per-session usage (size/used/cost) sessionUpdate
+	MethodSetConfigOption = "session/set_config_option"
+	MethodKiroCompact     = "_kiro/session/compact"
+	NotifUsageUpdate      = "usage_update" // omp per-session usage (size/used/cost) sessionUpdate
 	NotifUpdate           = "session/update"
 	NotifUpdateKiro       = "_kiro.dev/session/update"
 	NotifMetadata         = "_kiro.dev/metadata"
@@ -39,6 +40,7 @@ const (
 	UpdateConfigOptions     = "config_option_update"
 	UpdateCurrentMode       = "current_mode_update"
 	UpdateAvailableCommands = "available_commands_update"
+	UpdateSessionInfo       = "session_info_update"
 )
 
 // ToolCallLocation represents a file affected by a tool call.
@@ -85,6 +87,17 @@ type AgentCapabilities struct {
 	PromptCapabilities  *PromptCapabilities    `json:"promptCapabilities,omitempty"`
 	McpCapabilities     *McpCapabilities       `json:"mcpCapabilities,omitempty"`
 	SessionCapabilities map[string]interface{} `json:"sessionCapabilities,omitempty"`
+	Meta                *AgentCapabilitiesMeta `json:"_meta,omitempty"`
+}
+
+// AgentCapabilitiesMeta contains negotiated vendor extensions.
+type AgentCapabilitiesMeta struct {
+	Kiro *KiroAgentCapabilities `json:"kiro,omitempty"`
+}
+
+// KiroAgentCapabilities contains optional methods advertised by CLI V3.
+type KiroAgentCapabilities struct {
+	ExtensionMethods []string `json:"extensionMethods,omitempty"`
 }
 
 // PromptCapabilities indicates content types accepted in session/prompt.

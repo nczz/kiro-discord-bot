@@ -73,6 +73,7 @@ func main() {
 	b, err := bot.NewFromConfig(bot.BotConfig{
 		ManagerConfig: channel.ManagerConfig{
 			KiroCLIPath:          cfg.KiroCLIPath,
+			KiroAgentEngine:      cfg.KiroAgentEngine,
 			OMPPath:              cfg.OMPPath,
 			OMPProfile:           cfg.OMPProfile,
 			OMPSessionDir:        cfg.OMPSessionDir,
@@ -155,10 +156,12 @@ func main() {
 
 func preflightAgentOptions(cfg *Config, dialect acp.Dialect) acp.AgentOptions {
 	opts := acp.AgentOptions{
-		MaxBuffer:     cfg.MaxScannerBuffer,
-		Dialect:       dialect,
-		TrustAllTools: cfg.TrustAllTools,
-		TrustTools:    cfg.TrustTools,
+		MaxBuffer:       cfg.MaxScannerBuffer,
+		Dialect:         dialect,
+		TrustAllTools:   cfg.TrustAllTools,
+		TrustTools:      cfg.TrustTools,
+		KiroAgentEngine: cfg.KiroAgentEngine,
+		InitialModel:    cfg.KiroModel,
 	}
 	if dialect == acp.DialectOmp {
 		return appendOmpRuntimeEnv(opts, cfg.DataDir, cfg.OMPProfile, cfg.OMPSessionDir)

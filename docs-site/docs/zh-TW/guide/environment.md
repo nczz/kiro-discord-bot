@@ -28,6 +28,7 @@ Bot 不會自行載入 `.env`。請透過 shell、launchd、systemd、Docker 或
 ```env
 AGENT_ENGINE=kiro
 AGENT_ENGINES_ENABLED=
+KIRO_AGENT_ENGINE=v2
 ```
 
 ### 雙 Engine Bot
@@ -97,9 +98,10 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 - `DEFAULT_CWD` 是設定時顯示的預設專案根目錄。`ALLOWED_CWD_ROOTS` 會限制可選的 channel working directories。
 - 請讓 `DEFAULT_CWD` 與 user-content workspaces 位於 `DATA_DIR` 之外；把使用者可傳輸檔案混進 bot-owned runtime state 不是最佳實踐，因為後續 file-transfer workflow 可能指到敏感 state，或被迫替 upload guard 開例外。預設 `discord_send_file` upload denylist 會把 `DATA_DIR` 底下的檔案視為最後防線而阻擋。
 - `AGENT_ENGINE` 決定新 scope 的預設 engine。`AGENT_ENGINES_ENABLED` 決定 `/engine` 可以切換到哪些 engine。
+- `KIRO_AGENT_ENGINE` 選擇 Kiro ACP harness generation。Kiro V2 與 V3 都協商 ACP protocol v1，因此 bot 依此明確設定分流，而不從 protocol version 推測。修改後必須重啟 process 並建立新的 ACP sessions。
 - `OMP_SESSION_DIR` 決定 bot 啟動的 OMP ACP session files 放在哪裡。`OMP_PROFILE` 決定 OMP auth/settings/cache 身份。兩者處理的是不同層次的隔離。
 - `KIRO_MCP_CONFIG` 會被視為 MCP catalog source。Runtime agents 會收到 `DATA_DIR` 內依照 bot policy 產生的 MCP settings，而不是直接繼承使用者自己的 Kiro settings。
-- `TRUST_ALL_TOOLS` 與 `TRUST_TOOLS` 是 ACP server permission request 的核准設定，不會取代 Discord command ACL 或 MCP channel policy。
+- `TRUST_ALL_TOOLS=true` 會核准 ACP server permission request。`TRUST_TOOLS` 只會傳給 Kiro V2 作為 launch-time tool allowlist；Kiro V3 與 OMP 絕不因為它非空就給予 blanket client-side approval。兩者都不會取代 Discord command ACL 或 MCP channel policy。
 - `BOT_GM_USER_IDS` 會授予指定 Discord user ID 完整 bot 管理權限。設定後，管理型 slash commands 會移除 Discord 預設的 Manage Channels gate，改由 bot 自行套用 GM 白名單；非管理者仍會收到 bot 內部權限拒絕。
 - Usage limit 會在新 agent 工作開始前，比對每個非 GM 使用者目前的 effective USD 用量。OMP 的 USD cost 直接計入；Kiro credits 以 `credits * USAGE_CREDIT_USD_RATE` 換算。只要任一 USD limit 有設定，`USAGE_CREDIT_USD_RATE` 必須是 finite 且大於 `0`。
 - `PREFLIGHT_MODE=skip` 是停用 ACP preflight 的明確方式。`SKIP_PREFLIGHT` 是相容性設定，只要非空就會跳過 preflight。
@@ -110,7 +112,8 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 
 ## 升級注意事項
 
-- Kiro-only 部署升級後不需要新增環境變數也能維持既有行為。
+- Kiro-only 部署升級後會維持保守的 Kiro V2 adapter，因為 `KIRO_AGENT_ENGINE` 預設為 `v2`。
+- 只有明確設定 `KIRO_AGENT_ENGINE=v3` 才會啟用 Kiro V3。Preflight 會使用與 runtime agents 相同的 V3 harness 與 permission policy；production rollout 前應執行真實 prompt smoke。
 - 升級後 WebShare 仍保持停用，除非設定 `WEBSHARE_ENABLED=true` 以及 relay URLs/tokens。
 - 不要在 production 設定 `OMP_PROFILE`，除非該 profile 已經用執行 bot 的同一個 OS service user 完成認證。
 - 修改 engine、MCP、audit 或儲存相關變數後，請重啟服務並執行 `/doctor`。
@@ -128,6 +131,7 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 | --- | --- | --- |
 | `DISCORD_GUILD_ID` | 空 | Slash command 註冊 guild。空值使用 Discord global command scope。 |
 | `KIRO_CLI_PATH` | `kiro-cli` | Kiro CLI 執行檔路徑。 |
+| `KIRO_AGENT_ENGINE` | `v2` | 明確選擇 Kiro ACP harness adapter：`v2` 或 `v3`。V3 不使用 V2-only launch flags，model 改走 session config options，讀取 `session_info_update` metrics，且只呼叫已 advertised 的 Kiro extensions。 |
 | `OMP_PATH` | `omp` | omp 引擎執行檔路徑（僅啟用 omp 時需要）。 |
 | `OMP_PROFILE` | 空 | bot-managed OMP agents 可選使用的 OMP profile。OMP profile 會隔離 auth、settings、sessions、caches。新的 production 部署建議設定 `kiro-discord-bot`，並在啟用 OMP 前先認證此 profile。留空會沿用 OMP default profile，避免破壞既有安裝。 |
 | `OMP_SESSION_DIR` | `DATA_DIR/omp-agent-runtime/sessions` | 透過 `omp --session-dir` 傳入的 bot-managed OMP session 目錄。留空會使用 data-dir 預設；若服務需要共用 session 目錄，可設定絕對路徑。 |
@@ -151,10 +155,10 @@ WEBSHARE_HOST_TOKEN_FILE=/etc/kdb-webshare/host-token
 | `MAX_SCANNER_BUFFER_MB` | `64` | 長輸出 scanner buffer。 |
 | `DOWNLOAD_TIMEOUT_SEC` | `120` | Discord attachment 下載 timeout。 |
 | `AGENT_CAPACITY_MODE` | `auto` | ACP child agent 啟動前的主機資源動態 gate。`auto` 會檢查 CPU/load 與記憶體，先回收 idle agents；資源仍不足時只拒絕新的啟動，不會中斷 active 工作。拒絕訊息會請使用者等待後重試，並引導管理者使用 `/doctor`。`off` 會停用此動態 gate；明確設定的 legacy cap（例如 `THREAD_AGENT_MAX>0`）仍生效。 |
-| `KIRO_MODEL` | 空 | 初始 model override。 |
-| `KIRO_AGENT` | 空 | 初始 Kiro agent profile 或 mode。 |
-| `TRUST_ALL_TOOLS` | `true` | 完全等於 `true` 時預設允許 ACP server permission request；其他值預設拒絕，除非符合 `TRUST_TOOLS`。 |
-| `TRUST_TOOLS` | 空 | 可選的逗號分隔 trusted tool allowlist。 |
+| `KIRO_MODEL` | 空 | 初始 model override。V2 以 launch input 傳入；V3 在 `session/new` 傳入 `_meta.kiro.modelId`，後續切換使用 advertised `model` config option。 |
+| `KIRO_AGENT` | 空 | 初始 Kiro agent profile 或 mode。V2 使用 launch flag；V3 在 `session/new` 傳入 `_meta.kiro.modeId`。 |
+| `TRUST_ALL_TOOLS` | `true` | 完全等於 `true` 時，bot 會從 ACP permission request 已 advertised 的選項中選擇 one-time allow；其他值會拒絕 client-side permission request。 |
+| `TRUST_TOOLS` | 空 | 可選的 Kiro V2 launch-time allowlist（逗號分隔）。Kiro V3 與 OMP 不會把非空值視為 client-side approval。 |
 | `KIRO_MCP_CONFIG` | 空 | 可選 MCP catalog 來源。實際 agent 使用 `DATA_DIR/kiro-agent-runtime/` 內隔離後的 settings。 |
 
 ## Thread 與監聽行為

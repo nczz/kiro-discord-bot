@@ -1578,7 +1578,14 @@ func TestManagerPreflightOptionsUseIsolatedKiroHomeWithoutMCP(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	t.Setenv("KIRO_MCP_CONFIG", cfgPath)
-	m := NewManager(ManagerConfig{DataDir: dir, GuildID: "guild-1"})
+	m := NewManager(ManagerConfig{
+		DataDir:         dir,
+		GuildID:         "guild-1",
+		KiroAgentEngine: acp.KiroAgentEngineV3,
+		KiroModel:       "claude-sonnet",
+		TrustAllTools:   false,
+		TrustTools:      "read,grep",
+	})
 	defer m.StopAll()
 
 	opts := m.preflightAgentOptions()
@@ -1591,8 +1598,11 @@ func TestManagerPreflightOptionsUseIsolatedKiroHomeWithoutMCP(t *testing.T) {
 	if !agentEnvContainsPrefix(opts.Env, "KIRO_MCP_CONFIG="+filepath.Join(dir, "kiro-agent-runtime", "settings", "mcp.json")) {
 		t.Fatalf("preflight isolated KIRO_MCP_CONFIG missing: %+v", opts.Env)
 	}
-	if !opts.TrustAllTools || opts.TrustTools != "" || opts.LoadSessionID != "" {
-		t.Fatalf("unexpected preflight agent options: %+v", opts)
+	if opts.TrustAllTools || opts.TrustTools != "read,grep" || opts.LoadSessionID != "" {
+		t.Fatalf("preflight permission policy diverged from runtime: %+v", opts)
+	}
+	if opts.KiroAgentEngine != acp.KiroAgentEngineV3 || opts.InitialModel != "claude-sonnet" {
+		t.Fatalf("preflight Kiro harness/model diverged from runtime: %+v", opts)
 	}
 }
 

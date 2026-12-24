@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nczz/kiro-discord-bot/a2a"
+	"github.com/nczz/kiro-discord-bot/acp"
 	"github.com/nczz/kiro-discord-bot/bot"
 	"github.com/nczz/kiro-discord-bot/internal/opsreport"
 	"github.com/nczz/kiro-discord-bot/internal/paths"
@@ -20,6 +21,7 @@ type botWebShareConfig = bot.WebShareConfig
 type Config struct {
 	DiscordToken         string
 	KiroCLIPath          string
+	KiroAgentEngine      acp.KiroAgentEngine
 	OMPPath              string
 	OMPProfile           string
 	OMPSessionDir        string
@@ -80,6 +82,7 @@ func loadConfig() *Config {
 	cfg := &Config{
 		DiscordToken:         mustEnv("DISCORD_TOKEN"),
 		KiroCLIPath:          envOr("KIRO_CLI_PATH", "kiro-cli"),
+		KiroAgentEngine:      mustKiroAgentEngine(envOr("KIRO_AGENT_ENGINE", "v2")),
 		OMPPath:              envOr("OMP_PATH", "omp"),
 		OMPProfile:           envOr("OMP_PROFILE", ""),
 		OMPSessionDir:        envOr("OMP_SESSION_DIR", ""),
@@ -189,6 +192,14 @@ func loadConfig() *Config {
 		log.Fatalf("invalid A2A config: %v", err)
 	}
 	return cfg
+}
+
+func mustKiroAgentEngine(value string) acp.KiroAgentEngine {
+	engine, err := acp.ParseKiroAgentEngine(value)
+	if err != nil {
+		log.Fatalf("invalid KIRO_AGENT_ENGINE: %v", err)
+	}
+	return engine
 }
 
 func mustEnv(key string) string {

@@ -5,6 +5,7 @@ services:
       - DISCORD_TOKEN=${DISCORD_TOKEN}
       - DISCORD_GUILD_ID=${DISCORD_GUILD_ID}
       - KIRO_CLI_PATH=${KIRO_CLI_PATH:-/root/.local/bin/kiro-cli}
+      - KIRO_AGENT_ENGINE=${KIRO_AGENT_ENGINE:-v2}
       - DEFAULT_CWD=/projects
       - DATA_DIR=/data
       - KIRO_API_KEY=${KIRO_API_KEY:-}

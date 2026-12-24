@@ -1,6 +1,11 @@
 package acp
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
 // Dialect identifies which ACP-speaking agent backend an Agent drives.
 // Both kiro-cli and omp speak ACP over JSON-RPC 2.0; a dialectProfile captures
@@ -12,6 +17,27 @@ const (
 	DialectKiro Dialect = iota
 	DialectOmp
 )
+
+// KiroAgentEngine identifies Kiro's ACP harness generation. Both generations
+// negotiate ACP protocol v1, so process selection must remain explicit.
+type KiroAgentEngine string
+
+const (
+	KiroAgentEngineV2 KiroAgentEngine = "v2"
+	KiroAgentEngineV3 KiroAgentEngine = "v3"
+)
+
+// ParseKiroAgentEngine validates and canonicalizes a configured harness.
+func ParseKiroAgentEngine(value string) (KiroAgentEngine, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", string(KiroAgentEngineV2):
+		return KiroAgentEngineV2, nil
+	case string(KiroAgentEngineV3):
+		return KiroAgentEngineV3, nil
+	default:
+		return "", fmt.Errorf("unsupported Kiro agent engine %q (want v2 or v3)", value)
+	}
+}
 
 func (d Dialect) String() string {
 	switch d {
@@ -30,6 +56,8 @@ func (d Dialect) String() string {
 type dialectProfile struct {
 	// launchArgs builds the child-process arguments that follow the binary path.
 	launchArgs func(model string, opts AgentOptions) []string
+	// prepareNewSession adds dialect-specific initial session inputs.
+	prepareNewSession func(params map[string]interface{}, model string, opts AgentOptions)
 	// setModel switches the active model for an existing session.
 	setModel func(a *Agent, modelID string) error
 	// setMode switches the active agent mode for an existing session.
@@ -38,17 +66,24 @@ type dialectProfile struct {
 	cancel func(a *Agent)
 	// parseSession parses a session/new (or session/load) result into SessionNewResult.
 	parseSession func(raw json.RawMessage) *SessionNewResult
+	// compact triggers dialect-specific context compaction.
+	compact func(a *Agent, ctx context.Context, onChunk func(string)) (string, error)
 }
 
-// profileFor returns the dialect profile for the given dialect. Unknown dialect
-// values fall back to Kiro for backward compatibility with older callers that
-// did not set AgentOptions.Dialect.
-func profileFor(d Dialect) dialectProfile {
+// profileFor returns the adapter for the selected backend and Kiro harness.
+func profileFor(d Dialect, kiroEngine KiroAgentEngine) (dialectProfile, error) {
 	switch d {
 	case DialectOmp:
-		return ompProfile()
+		return ompProfile(), nil
 	default:
-		return kiroProfile()
+		engine, err := ParseKiroAgentEngine(string(kiroEngine))
+		if err != nil {
+			return dialectProfile{}, err
+		}
+		if engine == KiroAgentEngineV3 {
+			return kiroV3Profile(), nil
+		}
+		return kiroProfile(), nil
 	}
 }
 
@@ -91,6 +126,44 @@ func kiroProfile() dialectProfile {
 			go func() { _ = a.transport.SendNotification(MethodCancel, map[string]string{"sessionId": a.SessionID}) }()
 		},
 		parseSession: parseSessionResult,
+		compact:      (*Agent).compactViaPrompt,
+	}
+}
+
+// kiroV3Profile drives Kiro's CLI V3 ACP harness. V2-only launch flags are
+// intentionally excluded; model and mode are session inputs or config updates.
+func kiroV3Profile() dialectProfile {
+	return dialectProfile{
+		launchArgs: func(_ string, _ AgentOptions) []string {
+			return []string{"acp", "--agent-engine", "v3", "--auth-method", "cli"}
+		},
+		prepareNewSession: func(params map[string]interface{}, model string, opts AgentOptions) {
+			kiro := map[string]interface{}{}
+			if model = strings.TrimSpace(model); model != "" {
+				kiro["modelId"] = model
+			}
+			if mode := strings.TrimSpace(opts.Agent); mode != "" {
+				kiro["modeId"] = mode
+			}
+			if len(kiro) > 0 {
+				params["_meta"] = map[string]interface{}{"kiro": kiro}
+			}
+		},
+		setModel: func(a *Agent, modelID string) error {
+			return a.SetConfigOption("model", modelID)
+		},
+		setMode: func(a *Agent, modeID string) error {
+			_, err := a.transport.Send(MethodSetMode, map[string]interface{}{
+				"sessionId": a.SessionID,
+				"modeId":    modeID,
+			})
+			return err
+		},
+		cancel: func(a *Agent) {
+			go func() { _ = a.transport.SendNotification(MethodCancel, map[string]string{"sessionId": a.SessionID}) }()
+		},
+		parseSession: parseSessionResult,
+		compact:      (*Agent).compactViaKiroExtension,
 	}
 }
 
@@ -162,6 +235,7 @@ func ompProfile() dialectProfile {
 			go func() { _ = a.transport.SendNotification(MethodCancel, map[string]string{"sessionId": a.SessionID}) }()
 		},
 		parseSession: parseSessionResult,
+		compact:      (*Agent).compactViaPrompt,
 	}
 }
 

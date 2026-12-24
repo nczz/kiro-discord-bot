@@ -408,31 +408,40 @@ Future trigger:
 
 - Once a populated payload is captured at runtime, enrich `SubagentEntry` with the real field names and add a parser test for that shape.
 
-### Agent Engine v3 Is Out Of Scope Until Client Terminal Is Implemented
+### Kiro V3 Is Explicit Opt-In Behind a Separate ACP Adapter
 
 Decision:
 
-- The bot continues to run the default `--agent-engine v2`. `v3` is not adopted.
+- `KIRO_AGENT_ENGINE` explicitly selects `v2` or `v3`; the conservative default remains `v2`.
+- V2 and V3 use separate `dialectProfile` adapters because both negotiate ACP protocol v1 while launch flags, session inputs, model switching, metrics, compaction, and optional methods differ.
+- V3 starts with CLI-owned authentication. The client continues to advertise terminal and filesystem callbacks as unavailable; unknown agent-to-client requests receive JSON-RPC `-32601` instead of a permission-shaped fake success.
 
 Context:
 
-- Probing `kiro-cli acp --agent-engine v3` (2.10.0) showed the agent issues a `_kiro/terminal/shell_type` server-to-client request and then stalls. The bot's generic `OnRequest` handler answers every server request with a permission outcome (`approved`/`denied`), which is the wrong response shape for a terminal-type query, so the v3 session does not progress.
+- The previous decision was based on Kiro CLI 2.10.0, whose experimental V3 path requested `_kiro/terminal/shell_type` and stalled. Current Kiro CLI documents a stable V3 ACP client contract that respects negotiated client capabilities, moves model/mode inputs to session metadata/config options, reports metrics through `session_info_update`, and advertises optional request methods through `agentCapabilities._meta.kiro.extensionMethods`.
+- ACP protocol version cannot distinguish the Kiro harness generation. Relying on Kiro's auto-selection also lets V2-only flags silently change the selected harness, so runtime and preflight must receive the same explicit setting.
 
 Rejected alternatives:
 
-- Special-casing `_kiro/terminal/shell_type` in the generic permission handler was rejected as a partial patch. v3 requires real client-side terminal capability handling, not a single hard-coded reply.
+- Inferring V3 from `protocolVersion`, Kiro CLI version, agent name, or response shape was rejected because both harnesses negotiate protocol v1 and deployments can advertise different extension surfaces.
+- Sending V2-only `--agent`, `--model`, or trust flags to V3 was rejected because current Kiro CLI rejects them.
+- Calling `_kiro/session/compact` without capability advertisement was rejected; optional methods are gated by the running server's extension list.
+- Implementing client-owned access-token forwarding was rejected for this scope. `--auth-method cli` keeps token handling in Kiro CLI and prevents token material from entering bot callbacks or logs.
 
 Current scope:
 
-- Stay on v2. Do not pass `--agent-engine`.
+- V2 remains the default rollback path.
+- V3 supports initial model/mode session metadata, model config updates, standard mode changes, dynamic config/mode/command state, `session_info_update` usage and compaction status, and advertised manual compaction.
+- Standard permission options are authoritative. Approval never falls back to an unrelated first option. `TRUST_TOOLS` remains a Kiro V2 launch allowlist and never becomes blanket client-side approval for V3 or OMP.
 
 Future trigger:
 
-- If v3 features (e.g. richer subagent staging) become desirable, implement the ACP client `terminal/*` and `fs/*` request handlers properly (the bot already advertises `terminal` and `fs` capabilities it does not currently serve), then re-test the full v3 turn lifecycle.
+- Add a client callback only when a required V3 feature advertises it and the bot can implement its full request/response and security contract. Do not special-case one observed private request.
 
 Verification:
 
-- Runtime probe of v2 vs v3 handshake + first prompt turn against kiro-cli 2.10.0.
+- Unit and race tests cover adapter selection, V3 launch/session inputs, dynamic state, metrics, capability-gated compaction, permission option selection, and explicit unknown-request errors.
+- Release validation must run real V2 and V3 handshake/prompt smokes against the installed Kiro CLI; V3 compaction is verified only when the running server advertises `_kiro/session/compact`.
 
 ### Dual-Engine: omp Integrated As An ACP Dialect, Not A Second Agent Type
 

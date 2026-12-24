@@ -28,7 +28,22 @@ Use Kiro when you want:
 - Kiro metering metadata, reported as credits when the engine provides it.
 - Existing Kiro workflows and MCP catalog sources to continue working.
 
-For a Kiro-only deployment, leave OMP disabled. Existing installations upgrade cleanly without new environment variables.
+For a Kiro-only deployment, leave OMP disabled. Existing installations remain on the conservative Kiro V2 adapter unless they explicitly select V3.
+
+### Kiro V2 and V3 harnesses
+
+Kiro's V2 and V3 harnesses both negotiate ACP protocol version 1. The bot therefore selects a dedicated adapter with `KIRO_AGENT_ENGINE` instead of guessing from the protocol response.
+
+| Setting | Behavior |
+| --- | --- |
+| `KIRO_AGENT_ENGINE=v2` | Default. Starts `kiro-cli acp --agent-engine v2`, preserves V2 launch flags, V2 metadata, and `/compact` compatibility. |
+| `KIRO_AGENT_ENGINE=v3` | Opt-in. Starts the explicit V3 harness with CLI-owned authentication, sends initial model/mode as session metadata, switches models through config options, consumes V3 session metrics, and gates manual compaction on the advertised `_kiro/session/compact` extension. |
+
+The adapters remain separate because launch flags, model selection, usage updates, compaction, and optional methods differ even though the ACP major version is the same. Runtime and preflight always receive the same harness selection and permission policy. Unsupported V3 extensions fail explicitly; they are never inferred from a CLI version.
+
+V3 uses the standard permission options supplied by the agent. The bot selects only an advertised allow or deny option; it never treats an unrelated first option as approval. Unknown agent-to-client requests receive JSON-RPC `Method not found` instead of a fake success response.
+
+Changing `KIRO_AGENT_ENGINE` requires a process restart and fresh ACP sessions. Keep `v2` during a normal upgrade; test `v3` with strict preflight plus a real prompt and compaction smoke before a production rollout.
 
 ## OMP
 
@@ -90,11 +105,12 @@ Switching one channel from Kiro to OMP does not affect any other channel. The bo
 | `AGENT_ENGINE` | Default engine for new scopes. Default: `kiro`. |
 | `AGENT_ENGINES_ENABLED` | Comma-separated engines that `/engine` may switch to. Empty means only `AGENT_ENGINE`. |
 | `KIRO_CLI_PATH` | Kiro binary path. |
+| `KIRO_AGENT_ENGINE` | Kiro ACP harness adapter: `v2` (default) or `v3` (opt-in). |
 | `OMP_PATH` | OMP binary path. |
 | `OMP_SESSION_DIR` | Optional OMP session directory. Empty means `DATA_DIR/omp-agent-runtime/sessions`. |
 | `OMP_PROFILE` | Optional OMP profile for isolated auth/settings/cache. Empty keeps OMP's default profile for backward compatibility. |
 
-For a smooth upgrade from older Kiro-only deployments, no new environment variable is required. Enable OMP only after installing and authenticating `omp`.
+For a smooth upgrade from older Kiro-only deployments, no new environment variable is required: the Kiro harness defaults to V2. Select V3 explicitly only after validating the installed Kiro CLI. Enable OMP only after installing and authenticating `omp`.
 
 See [Environment Reference](environment.md) for every supported variable, common configuration shapes, and upgrade notes.
 
@@ -123,8 +139,8 @@ If `OMP_PROFILE` is not configured, OMP uses the default profile. This is intent
 | --- | --- | --- |
 | Recommended default | Yes. | No, opt-in after setup. |
 | Model listing | Can use Kiro fallback paths. | Requires an active ACP session because models come from `session/new`. |
-| Model switching | Uses Kiro ACP model APIs. | Uses `session/set_config_option` with `configId=model`. |
-| Usage metadata | Credits when Kiro metering metadata is present. | USD cost when OMP `usage_update` metadata is present. |
+| Model switching | V2 uses `session/set_model`; V3 uses `session/set_config_option` with `configId=model`. | Uses `session/set_config_option` with `configId=model`. |
+| Usage metadata | V2 reads `_kiro.dev/metadata`; V3 reads `session_info_update`. Both record credits when metering is present. | USD cost when OMP `usage_update` metadata is present. |
 | Runtime settings | Isolated `KIRO_HOME` and `KIRO_MCP_CONFIG`. | Isolated `--session-dir`, optional `OMP_PROFILE`. |
 | MCP injection | Same bot policy and proxy layer. | Same bot policy and proxy layer. |
 | Best rollout path | Start here. | Enable after Kiro-only operation is stable or when OMP is already part of the team's workflow. |

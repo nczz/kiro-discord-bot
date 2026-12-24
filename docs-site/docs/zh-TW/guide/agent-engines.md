@@ -28,7 +28,22 @@ Kiro CLI 是預設 engine，也是新部署最建議從這裡開始的路徑。�
 - 需要 Kiro metering metadata；engine 有提供時會以 credits 顯示。
 - 既有 Kiro workflows 與 MCP catalog sources 需要延續。
 
-Kiro-only 部署請讓 OMP 保持停用。既有安裝升級時不需要新增環境變數。
+Kiro-only 部署請讓 OMP 保持停用。既有安裝會維持保守的 Kiro V2 adapter，除非明確選擇 V3。
+
+### Kiro V2 與 V3 harness
+
+Kiro V2 與 V3 harness 都協商 ACP protocol version 1。因此 bot 透過 `KIRO_AGENT_ENGINE` 選擇專用 adapter，不會從 protocol response 猜測 generation。
+
+| 設定 | 行為 |
+| --- | --- |
+| `KIRO_AGENT_ENGINE=v2` | 預設。啟動 `kiro-cli acp --agent-engine v2`，保留 V2 launch flags、V2 metadata 與 `/compact` 相容性。 |
+| `KIRO_AGENT_ENGINE=v3` | Opt-in。啟動明確 V3 harness 並使用 CLI-owned authentication；初始 model/mode 透過 session metadata 傳入，model 切換走 config options，用量讀取 V3 session metrics，手動 compaction 只在 `_kiro/session/compact` 已 advertised 時呼叫。 |
+
+即使 ACP major version 相同，launch flags、model selection、usage updates、compaction 與 optional methods 仍不同，因此兩套 adapter 必須分開。Runtime 與 preflight 一律使用相同的 harness selection 與 permission policy。未 advertised 的 V3 extension 會明確失敗，絕不從 CLI version 推測。
+
+V3 使用 agent 提供的 standard permission options。Bot 只會選擇已 advertised 的 allow 或 deny option，不會把無關的第一個 option 當成核准。未知 agent-to-client request 會收到 JSON-RPC `Method not found`，而不是假的成功 response。
+
+修改 `KIRO_AGENT_ENGINE` 後必須重啟 process 並建立新的 ACP sessions。一般升級維持 `v2`；production rollout 前，應以 strict preflight 加上真實 prompt 與 compaction smoke 驗證 `v3`。
 
 ## OMP
 
@@ -90,11 +105,12 @@ Engine state 是 Discord target scope，不是全域 process state。
 | `AGENT_ENGINE` | 新 scope 的預設 engine。預設：`kiro`。 |
 | `AGENT_ENGINES_ENABLED` | `/engine` 可切換的逗號分隔 engine。空值代表只允許 `AGENT_ENGINE`。 |
 | `KIRO_CLI_PATH` | Kiro binary path。 |
+| `KIRO_AGENT_ENGINE` | Kiro ACP harness adapter：`v2`（預設）或 `v3`（opt-in）。 |
 | `OMP_PATH` | OMP binary path。 |
 | `OMP_SESSION_DIR` | 可選 OMP session 目錄。空值表示 `DATA_DIR/omp-agent-runtime/sessions`。 |
 | `OMP_PROFILE` | 可選 OMP profile，用來隔離 auth/settings/cache。空值沿用 OMP default profile，方便既有部署升級。 |
 
-從舊的 Kiro-only 部署升級時，不需要新增任何環境變數。只有在安裝並認證 `omp` 後才啟用 OMP。
+從舊的 Kiro-only 部署升級時，不需要新增環境變數：Kiro harness 預設維持 V2。只有在驗證已安裝的 Kiro CLI 後才明確選擇 V3；只有在安裝並認證 `omp` 後才啟用 OMP。
 
 完整變數清單、常見設定型態與升級注意事項請看 [環境變數參考](environment.md)。
 
@@ -123,8 +139,8 @@ OMP_PROFILE=kiro-discord-bot omp setup
 | --- | --- | --- |
 | 建議預設 | 是。 | 否，完成設定後 opt-in。 |
 | Model listing | 可使用 Kiro fallback paths。 | 需要 active ACP session，因為 models 來自 `session/new`。 |
-| Model switching | 使用 Kiro ACP model APIs。 | 使用 `session/set_config_option` 與 `configId=model`。 |
-| Usage metadata | 有 Kiro metering metadata 時記錄 credits。 | 有 OMP `usage_update` metadata 時記錄 USD cost。 |
+| Model switching | V2 使用 `session/set_model`；V3 使用 `session/set_config_option` 與 `configId=model`。 | 使用 `session/set_config_option` 與 `configId=model`。 |
+| Usage metadata | V2 讀取 `_kiro.dev/metadata`；V3 讀取 `session_info_update`；有 metering 時都記錄 credits。 | 有 OMP `usage_update` metadata 時記錄 USD cost。 |
 | Runtime settings | 隔離 `KIRO_HOME` 與 `KIRO_MCP_CONFIG`。 | 隔離 `--session-dir`，可選 `OMP_PROFILE`。 |
 | MCP injection | 同一套 bot policy 與 proxy layer。 | 同一套 bot policy 與 proxy layer。 |
 | 建議 rollout | 從這裡開始。 | Kiro-only 操作穩定後，或 OMP 已是團隊既有 workflow 時再啟用。 |

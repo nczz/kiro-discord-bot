@@ -13,6 +13,8 @@ func TestPreflightAgentOptionsPreservesPermissionPolicy(t *testing.T) {
 		AgentProfile:     "reviewer",
 		TrustAllTools:    false,
 		TrustTools:       "read,grep",
+		KiroAgentEngine:  acp.KiroAgentEngineV3,
+		KiroModel:        "claude-sonnet",
 	}
 
 	opts := preflightAgentOptions(cfg, acp.DialectKiro)
@@ -27,6 +29,25 @@ func TestPreflightAgentOptionsPreservesPermissionPolicy(t *testing.T) {
 	}
 	if opts.TrustTools != cfg.TrustTools {
 		t.Fatalf("TrustTools = %q, want %q", opts.TrustTools, cfg.TrustTools)
+	}
+	if opts.KiroAgentEngine != cfg.KiroAgentEngine {
+		t.Fatalf("KiroAgentEngine = %q, want %q", opts.KiroAgentEngine, cfg.KiroAgentEngine)
+	}
+	if opts.InitialModel != cfg.KiroModel {
+		t.Fatalf("InitialModel = %q, want %q", opts.InitialModel, cfg.KiroModel)
+	}
+}
+
+func TestLoadConfigKiroAgentEngine(t *testing.T) {
+	t.Setenv("DISCORD_TOKEN", "token")
+	t.Setenv("KIRO_AGENT_ENGINE", "")
+	if got := loadConfig().KiroAgentEngine; got != acp.KiroAgentEngineV2 {
+		t.Fatalf("default KiroAgentEngine = %q, want v2", got)
+	}
+
+	t.Setenv("KIRO_AGENT_ENGINE", "v3")
+	if got := loadConfig().KiroAgentEngine; got != acp.KiroAgentEngineV3 {
+		t.Fatalf("KiroAgentEngine = %q, want v3", got)
 	}
 }
 

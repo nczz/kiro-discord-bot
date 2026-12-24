@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nczz/kiro-discord-bot/acp"
 	L "github.com/nczz/kiro-discord-bot/locale"
 )
 
@@ -22,6 +23,13 @@ var envSpecs = []envEntry{
 	{Name: "DISCORD_TOKEN", Sensitive: true, Group: "core"},
 	{Name: "DISCORD_GUILD_ID", Group: "core", Effective: func(m *Manager) string { return configuredOrNone(m.guildID) }},
 	{Name: "KIRO_CLI_PATH", Group: "core", Effective: func(m *Manager) string { return defaultIfEmpty(m.kiroCLI, "kiro-cli") }},
+	{Name: "KIRO_AGENT_ENGINE", Group: "core", Effective: func(m *Manager) string {
+		engine, err := acp.ParseKiroAgentEngine(string(m.kiroAgentEngine))
+		if err != nil {
+			return "invalid"
+		}
+		return string(engine)
+	}},
 	{Name: "OMP_PATH", Group: "core", Effective: func(m *Manager) string { return defaultIfEmpty(m.ompPath, "omp") }},
 	{Name: "OMP_PROFILE", Group: "core", Effective: func(m *Manager) string { return configuredOrDefault(m.ompProfile) }},
 	{Name: "OMP_SESSION_DIR", Group: "core", Effective: func(m *Manager) string { return configuredOrNone(m.ompSessionDir) }},

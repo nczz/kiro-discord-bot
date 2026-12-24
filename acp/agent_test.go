@@ -75,6 +75,67 @@ func TestStartAndAsk(t *testing.T) {
 	}
 }
 
+func TestKiroV3StartAndAsk(t *testing.T) {
+	cli := kiroCLI(t)
+	agent, err := acp.StartAgent("test-v3-ask", cli, os.TempDir(), "", acp.AgentOptions{
+		KiroAgentEngine: acp.KiroAgentEngineV3,
+		TrustAllTools:   true,
+	})
+	if err != nil {
+		t.Fatalf("StartAgent V3: %v", err)
+	}
+	defer agent.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	resp, err := agent.Ask(ctx, "Reply with exactly: PONG_V3", nil)
+	if err != nil {
+		t.Fatalf("Ask V3: %v", err)
+	}
+	if !strings.Contains(resp, "PONG_V3") {
+		t.Fatalf("V3 response = %q, want PONG_V3", resp)
+	}
+}
+
+func TestKiroV3CompactIntegration(t *testing.T) {
+	cli := kiroCLI(t)
+	agent, err := acp.StartAgent("test-v3-compact", cli, os.TempDir(), "", acp.AgentOptions{
+		KiroAgentEngine: acp.KiroAgentEngineV3,
+		TrustAllTools:   true,
+	})
+	if err != nil {
+		t.Fatalf("StartAgent V3: %v", err)
+	}
+	defer agent.Stop()
+	if !agent.SupportsKiroExtension(acp.MethodKiroCompact) {
+		t.Skipf("%s is not advertised", acp.MethodKiroCompact)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	if _, err := agent.Ask(ctx, "Reply with exactly: BEFORE_COMPACT", nil); err != nil {
+		cancel()
+		t.Fatalf("pre-compact Ask: %v", err)
+	}
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), 180*time.Second)
+	if _, err := agent.Compact(ctx, nil); err != nil {
+		cancel()
+		t.Fatalf("Compact V3: %v", err)
+	}
+	cancel()
+
+	ctx, cancel = context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	resp, err := agent.Ask(ctx, "Reply with exactly: AFTER_COMPACT", nil)
+	if err != nil {
+		t.Fatalf("post-compact Ask: %v", err)
+	}
+	if !strings.Contains(resp, "AFTER_COMPACT") {
+		t.Fatalf("post-compact response = %q, want AFTER_COMPACT", resp)
+	}
+}
+
 func TestStreaming(t *testing.T) {
 	cli := kiroCLI(t)
 	agent, err := acp.StartAgent("test-stream", cli, os.TempDir(), "", acp.AgentOptions{TrustAllTools: true})
@@ -296,7 +357,14 @@ func TestKiroCompactWaitsForAsyncCompletion(t *testing.T) {
 
 func TestPreflightCheck(t *testing.T) {
 	cli := kiroCLI(t)
-	if err := acp.PreflightCheck(cli); err != nil {
-		t.Fatalf("PreflightCheck: %v", err)
+	engine, err := acp.ParseKiroAgentEngine(os.Getenv("KIRO_AGENT_ENGINE"))
+	if err != nil {
+		t.Fatalf("KIRO_AGENT_ENGINE: %v", err)
+	}
+	if err := acp.PreflightCheckWithOptions(cli, acp.AgentOptions{
+		KiroAgentEngine: engine,
+		TrustAllTools:   true,
+	}); err != nil {
+		t.Fatalf("PreflightCheck(%s): %v", engine, err)
 	}
 }

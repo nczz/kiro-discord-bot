@@ -28,6 +28,7 @@ This is the default upgrade path for existing deployments. OMP is not required.
 ```env
 AGENT_ENGINE=kiro
 AGENT_ENGINES_ENABLED=
+KIRO_AGENT_ENGINE=v2
 ```
 
 ### Dual-Engine Bot
@@ -97,9 +98,10 @@ Use the matching relay-side `RELAY_HOST_TOKEN_FILE` or `RELAY_HOST_TOKEN`. The p
 - `DEFAULT_CWD` is the default project root shown during setup. `ALLOWED_CWD_ROOTS` restricts what channel working directories may be selected.
 - Keep `DEFAULT_CWD` and user-content workspaces outside `DATA_DIR`; mixing user-transferable files with bot-owned runtime state is not a best practice because later file-transfer workflows may point at sensitive state or require upload-guard exceptions. The default `discord_send_file` upload denylist blocks files under `DATA_DIR` as a last-resort guard.
 - `AGENT_ENGINE` selects the default engine for new scopes. `AGENT_ENGINES_ENABLED` controls what `/engine` may switch to.
+- `KIRO_AGENT_ENGINE` selects Kiro's ACP harness generation. Both Kiro V2 and V3 negotiate ACP protocol v1, so the bot uses this explicit setting rather than protocol-version inference. Changing it requires a process restart and fresh ACP sessions.
 - `OMP_SESSION_DIR` controls where bot-started OMP ACP session files live. `OMP_PROFILE` controls OMP auth/settings/cache identity. They solve different isolation problems.
 - `KIRO_MCP_CONFIG` is treated as an MCP catalog source. Runtime agents receive bot-managed, per-policy MCP settings under `DATA_DIR`, rather than inheriting the user's Kiro settings directly.
-- `TRUST_ALL_TOOLS` and `TRUST_TOOLS` approve ACP server permission requests. They do not replace Discord command ACLs or MCP channel policy.
+- `TRUST_ALL_TOOLS=true` approves ACP server permission requests. `TRUST_TOOLS` is forwarded only to Kiro V2 as its launch-time tool allowlist; it never grants a blanket client-side approval in Kiro V3 or OMP. Neither setting replaces Discord command ACLs or MCP channel policy.
 - `BOT_GM_USER_IDS` grants full bot-manager access to specific Discord user IDs. When it is set, manager-only slash commands are registered without Discord's default Manage Channels gate so the bot can enforce the GM allowlist itself; non-managers still receive an in-bot permission denial.
 - Usage limits compare each non-GM user's current effective USD usage before new agent work starts. OMP USD cost counts directly. Kiro credits count as `credits * USAGE_CREDIT_USD_RATE`; if any USD limit is enabled, `USAGE_CREDIT_USD_RATE` must be finite and greater than `0`.
 - `PREFLIGHT_MODE=skip` is the explicit way to disable ACP preflight. `SKIP_PREFLIGHT` exists for compatibility and skips preflight when non-empty.
@@ -109,7 +111,8 @@ Use the matching relay-side `RELAY_HOST_TOKEN_FILE` or `RELAY_HOST_TOKEN`. The p
 
 ## Upgrade Notes
 
-- Upgrading a Kiro-only deployment keeps working with no new environment variables.
+- Upgrading a Kiro-only deployment keeps the conservative Kiro V2 adapter because `KIRO_AGENT_ENGINE` defaults to `v2`.
+- Opt into Kiro V3 only with `KIRO_AGENT_ENGINE=v3`. Preflight then uses the same V3 harness and permission policy as runtime agents; run a real prompt smoke before production rollout.
 - WebShare remains disabled on upgrade unless `WEBSHARE_ENABLED=true` and relay URLs/tokens are configured.
 - Do not copy `OMP_PROFILE` into production until that profile has been authenticated as the same OS service user that runs the bot.
 - After changing engine, MCP, audit, or storage variables, restart the service and run `/doctor`.
@@ -127,6 +130,7 @@ Use the matching relay-side `RELAY_HOST_TOKEN_FILE` or `RELAY_HOST_TOKEN`. The p
 | --- | --- | --- |
 | `DISCORD_GUILD_ID` | empty | Guild used for slash command registration. Empty uses Discord's global command scope. |
 | `KIRO_CLI_PATH` | `kiro-cli` | Executable path for Kiro CLI. |
+| `KIRO_AGENT_ENGINE` | `v2` | Explicit Kiro ACP harness adapter: `v2` or `v3`. V3 removes V2-only launch flags, uses session config options for models, consumes `session_info_update` metrics, and calls only advertised Kiro extensions. |
 | `OMP_PATH` | `omp` | Executable path for the omp engine (only needed when omp is enabled). |
 | `OMP_PROFILE` | empty | Optional OMP profile used by bot-managed OMP agents. OMP profiles isolate auth, settings, sessions, and caches. New production deployments should set `kiro-discord-bot` and authenticate that profile before enabling OMP. Empty keeps OMP's default profile for backward compatibility. |
 | `OMP_SESSION_DIR` | `DATA_DIR/omp-agent-runtime/sessions` | Bot-managed OMP session directory passed to `omp --session-dir`. Leave empty to use the data-dir default, or set an absolute path when the service needs a shared session directory. |
@@ -150,10 +154,10 @@ Use the matching relay-side `RELAY_HOST_TOKEN_FILE` or `RELAY_HOST_TOKEN`. The p
 | `MAX_SCANNER_BUFFER_MB` | `64` | Scanner buffer for long Kiro CLI output. |
 | `DOWNLOAD_TIMEOUT_SEC` | `120` | Attachment download timeout. |
 | `AGENT_CAPACITY_MODE` | `auto` | Dynamic host resource gate for starting ACP child agents. `auto` checks CPU/load and memory, reclaims idle agents first, then refuses only the new start under pressure; active work is never evicted. The refusal tells users to wait and retry and directs operators to `/doctor`. `off` disables this dynamic gate; explicit legacy caps such as `THREAD_AGENT_MAX>0` still apply. |
-| `KIRO_MODEL` | empty | Initial model override. |
-| `KIRO_AGENT` | empty | Initial Kiro agent profile or mode. |
-| `TRUST_ALL_TOOLS` | `true` | If exactly `true`, ACP server permission requests are approved by default. Any other value denies by default unless covered by `TRUST_TOOLS`. |
-| `TRUST_TOOLS` | empty | Optional comma-separated allowlist for trusted tool approvals. |
+| `KIRO_MODEL` | empty | Initial model override. V2 passes it as a launch input; V3 sends it as `_meta.kiro.modelId` on `session/new` and later switches through the advertised `model` config option. |
+| `KIRO_AGENT` | empty | Initial Kiro agent profile or mode. V2 uses the launch flag; V3 sends `_meta.kiro.modeId` on `session/new`. |
+| `TRUST_ALL_TOOLS` | `true` | If exactly `true`, the bot selects an advertised one-time allow option for ACP permission requests. Any other value denies client-side permission requests. |
+| `TRUST_TOOLS` | empty | Optional comma-separated Kiro V2 launch-time allowlist. Kiro V3 and OMP do not treat a non-empty value as client-side approval. |
 | `KIRO_MCP_CONFIG` | empty | Optional MCP catalog source. Runtime agents receive isolated settings under `DATA_DIR/kiro-agent-runtime/`. |
 
 ## Thread and Listen Behavior

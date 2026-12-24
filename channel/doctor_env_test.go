@@ -89,7 +89,7 @@ func TestDoctorRuntimeOverviewDoesNotLeakRawEnvironmentValues(t *testing.T) {
 
 func TestDoctorRuntimeOverviewShowsEffectiveDefaultsWhenEnvUnset(t *testing.T) {
 	L.Load("en")
-	for _, name := range []string{"KIRO_CLI_PATH", "DEFAULT_CWD", "ALLOWED_CWD_ROOTS", "KIRO_MODEL"} {
+	for _, name := range []string{"KIRO_CLI_PATH", "KIRO_AGENT_ENGINE", "DEFAULT_CWD", "ALLOWED_CWD_ROOTS", "KIRO_MODEL"} {
 		t.Setenv(name, "")
 	}
 	dir := t.TempDir()
@@ -109,6 +109,8 @@ func TestDoctorRuntimeOverviewShowsEffectiveDefaultsWhenEnvUnset(t *testing.T) {
 	for _, want := range []string{
 		"`KIRO_CLI_PATH`: unset",
 		"(effective: `kiro-cli`)",
+		"`KIRO_AGENT_ENGINE`: unset",
+		"(effective: `v2`)",
 		"`ALLOWED_CWD_ROOTS`: unset",
 		"(effective: `not restricted`)",
 		"`KIRO_MODEL`: unset",

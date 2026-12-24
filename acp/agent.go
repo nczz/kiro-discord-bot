@@ -21,6 +21,22 @@ import (
 // pending protocol request completed.
 var ErrAgentProcessExited = errors.New("agent process exited")
 
+type kiroSessionInfo struct {
+	Kind            string  `json:"kind"`
+	UsagePercentage float64 `json:"usagePercentage"`
+	ContextUsage    struct {
+		UsagePercentage float64 `json:"usagePercentage"`
+	} `json:"contextUsage"`
+	PromptTurnSummaries []struct {
+		Unit  string  `json:"unit"`
+		Usage float64 `json:"usage"`
+	} `json:"promptTurnSummaries"`
+	ElapsedTime   int64 `json:"elapsedTime"`
+	Summarization struct {
+		Status string `json:"status"`
+	} `json:"summarization"`
+}
+
 // Agent wraps an ACP child process.
 type Agent struct {
 	Name      string
@@ -71,17 +87,19 @@ type Agent struct {
 
 // AgentOptions configures how an agent is spawned.
 type AgentOptions struct {
-	MaxBuffer     int     // scanner buffer upper limit (bytes); 0 = 64 MiB
-	Dialect       Dialect // ACP backend dialect; zero value = DialectKiro
-	Agent         string  // --agent flag; empty = kiro default
-	TrustAllTools bool    // --trust-all-tools; default true
-	TrustTools    string  // --trust-tools <names>; comma-separated, overrides TrustAllTools
-	BotName       string  // clientInfo.name
-	BotVersion    string  // clientInfo.version
-	LoadSessionID string  // if non-empty, use session/load instead of session/new
-	SessionDir    string  // optional agent session storage directory when supported by dialect
-	Env           []string
-	MCPServers    []MCPServerConfig
+	MaxBuffer       int             // scanner buffer upper limit (bytes); 0 = 64 MiB
+	Dialect         Dialect         // ACP backend dialect; zero value = DialectKiro
+	Agent           string          // --agent flag; empty = kiro default
+	TrustAllTools   bool            // --trust-all-tools; default true
+	TrustTools      string          // Kiro V2 --trust-tools launch allowlist; never grants client-side approval
+	KiroAgentEngine KiroAgentEngine // Kiro ACP harness; zero value = v2
+	InitialModel    string          // preflight-only initial model; normal starts use StartAgent model
+	BotName         string          // clientInfo.name
+	BotVersion      string          // clientInfo.version
+	LoadSessionID   string          // if non-empty, use session/load instead of session/new
+	SessionDir      string          // optional agent session storage directory when supported by dialect
+	Env             []string
+	MCPServers      []MCPServerConfig
 }
 
 // MCPServerConfig is passed to ACP session/new and session/load.
@@ -137,6 +155,10 @@ func (c MCPServerConfig) MarshalJSON() ([]byte, error) {
 // StartAgent spawns an ACP agent process and performs the ACP handshake
 // (initialize + session/new).
 func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, error) {
+	prof, err := profileFor(opts.Dialect, opts.KiroAgentEngine)
+	if err != nil {
+		return nil, err
+	}
 	resolvedCLI, err := ResolveAgentBinary(binary, opts.Dialect)
 	if err != nil {
 		return nil, err
@@ -148,7 +170,6 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 		return nil, fmt.Errorf("working directory not found: %s", cwd)
 	}
 
-	prof := profileFor(opts.Dialect)
 	args := prof.launchArgs(model, opts)
 
 	cmd := exec.Command(resolvedCLI, args...)
@@ -188,14 +209,14 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 	a.transport.OnRequest = func(method string, params json.RawMessage) interface{} {
 		if method != MethodRequestPermission {
 			log.Printf("[agent:%s] rejecting unsupported client request method=%s", name, method)
-			return map[string]interface{}{}
+			return RequestError{Code: -32601, Message: "Method not found"}
 		}
-		if opts.TrustAllTools || opts.TrustTools != "" {
+		if opts.TrustAllTools {
 			log.Printf("[agent:%s] approving server request method=%s", name, method)
-			return ApproveRequestResult(params)
+		} else {
+			log.Printf("[agent:%s] denying server request method=%s (TRUST_ALL_TOOLS=false)", name, method)
 		}
-		log.Printf("[agent:%s] denying server request method=%s (TRUST_ALL_TOOLS=false)", name, method)
-		return DenyRequestResult(params)
+		return permissionRequestResult(opts, params)
 	}
 
 	go func() {
@@ -295,7 +316,11 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 		}
 	}
 	if opts.LoadSessionID == "" || !sessionReused {
-		sessRaw, sessErr := a.transport.Send(MethodNewSession, sessionParams(cwd, "", opts.MCPServers))
+		params := sessionParams(cwd, "", opts.MCPServers)
+		if prof.prepareNewSession != nil {
+			prof.prepareNewSession(params, model, opts)
+		}
+		sessRaw, sessErr := a.transport.Send(MethodNewSession, params)
 		if sessErr != nil {
 			a.Kill()
 			return nil, a.wrapHandshakeError("session/new", sessErr)
@@ -321,6 +346,13 @@ func StartAgent(name, binary, cwd, model string, opts AgentOptions) (*Agent, err
 
 	log.Printf("[agent:%s] session=%s", name, a.SessionID)
 	return a, nil
+}
+
+func permissionRequestResult(opts AgentOptions, params json.RawMessage) interface{} {
+	if opts.TrustAllTools {
+		return ApproveRequestResult(params)
+	}
+	return DenyRequestResult(params)
 }
 
 func (a *Agent) handleProcessExit(waitErr error) {
@@ -670,6 +702,9 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 			ConfigOptions     []SessionConfigOption  `json:"configOptions,omitempty"`
 			CurrentModeID     string                 `json:"currentModeId,omitempty"`
 			AvailableCommands []AvailableCommand     `json:"availableCommands,omitempty"`
+			Meta              struct {
+				Kiro kiroSessionInfo `json:"kiro"`
+			} `json:"_meta,omitempty"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(params, &notif) != nil {
@@ -692,6 +727,10 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 		}
 		a.sessResult.AvailableCommands = append(a.sessResult.AvailableCommands[:0], notif.Update.AvailableCommands...)
 		a.mu.Unlock()
+		return
+
+	case UpdateSessionInfo:
+		a.applyKiroSessionInfo(notif.Update.Meta.Kiro)
 		return
 
 	case NotifUsageUpdate:
@@ -821,6 +860,52 @@ func (a *Agent) handleNotification(method string, params json.RawMessage) {
 		a.mu.Unlock()
 		if cb != nil && state.HasEntries() {
 			cb(state)
+		}
+	}
+}
+
+func (a *Agent) applyKiroSessionInfo(info kiroSessionInfo) {
+	kind := strings.ToLower(strings.TrimSpace(info.Kind))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	switch kind {
+	case "context_usage":
+		usage := info.UsagePercentage
+		if info.ContextUsage.UsagePercentage != 0 {
+			usage = info.ContextUsage.UsagePercentage
+		}
+		a.notificationSeq++
+		a.lastContextMetadataNotification = a.notificationSeq
+		a.contextUsage = usage
+		a.turnMetrics.ContextUsage = usage
+	case "turn_completion":
+		if len(info.PromptTurnSummaries) > 0 {
+			a.turnMetrics.MeteringUsage = make([]MeteringItem, 0, len(info.PromptTurnSummaries))
+			for _, summary := range info.PromptTurnSummaries {
+				a.turnMetrics.MeteringUsage = append(a.turnMetrics.MeteringUsage, MeteringItem{
+					Value: summary.Usage,
+					Unit:  summary.Unit,
+				})
+			}
+		}
+		if info.ElapsedTime > 0 {
+			a.turnMetrics.TurnDurationMs = info.ElapsedTime
+		}
+		a.turnMetrics.ContextUsage = a.contextUsage
+	case "summarization_started":
+		a.notificationSeq++
+		a.compactionStartedSeq++
+	case "summarization_completed":
+		a.notificationSeq++
+		a.compactionCompletedSeq++
+		a.lastCompactionCompletedNotif = a.notificationSeq
+	case "summarization_failed", "summarization_cancelled":
+		a.notificationSeq++
+		a.compactionFailedSeq++
+		a.lastCompactionFailState = strings.TrimSpace(info.Summarization.Status)
+		if a.lastCompactionFailState == "" {
+			a.lastCompactionFailState = strings.TrimPrefix(kind, "summarization_")
 		}
 	}
 }
@@ -1013,6 +1098,21 @@ func (a *Agent) SessionReuseMethod() string {
 	return a.sessionReuse
 }
 
+// SupportsKiroExtension reports whether CLI V3 advertised an optional method.
+func (a *Agent) SupportsKiroExtension(method string) bool {
+	if a.initResult == nil || a.initResult.AgentCapabilities == nil ||
+		a.initResult.AgentCapabilities.Meta == nil ||
+		a.initResult.AgentCapabilities.Meta.Kiro == nil {
+		return false
+	}
+	for _, candidate := range a.initResult.AgentCapabilities.Meta.Kiro.ExtensionMethods {
+		if candidate == method {
+			return true
+		}
+	}
+	return false
+}
+
 // SupportsSessionCapability returns true if initialize advertised a named
 // session lifecycle capability such as "resume", "close", or "list".
 func (a *Agent) SupportsSessionCapability(name string) bool {
@@ -1179,8 +1279,9 @@ func (a *Agent) updateConfigOptionValue(configID string, value interface{}) {
 }
 
 var (
-	ErrCompactionIncomplete     = errors.New("compaction did not complete")
-	ErrCompactionMissingMetrics = errors.New("compaction completed without context metrics")
+	ErrCompactionIncomplete       = errors.New("compaction did not complete")
+	ErrCompactionMissingMetrics   = errors.New("compaction completed without context metrics")
+	ErrKiroExtensionNotAdvertised = errors.New("Kiro extension not advertised")
 )
 
 type compactionSnapshot struct {
@@ -1315,12 +1416,14 @@ func (a *Agent) Ask(ctx context.Context, prompt string, onChunk func(string)) (s
 	}
 }
 
-// Compact sends Kiro's slash command and waits for the asynchronous
-// compaction/status + metadata sequence before the caller may send another
-// prompt. kiro-cli returns the /compact prompt result before background
-// compaction is complete; sending the next prompt in that window can wedge the
-// runtime at high context.
+// Compact delegates to the active harness adapter.
 func (a *Agent) Compact(ctx context.Context, onChunk func(string)) (string, error) {
+	return a.activeProfile().compact(a, ctx, onChunk)
+}
+
+// compactViaPrompt preserves the V2/OMP slash-command flow and waits for the
+// asynchronous Kiro V2 compaction status sequence when one is emitted.
+func (a *Agent) compactViaPrompt(ctx context.Context, onChunk func(string)) (string, error) {
 	snap := a.compactionSnapshot()
 	response, err := a.Ask(ctx, "/compact", onChunk)
 	if err != nil {
@@ -1343,6 +1446,41 @@ func (a *Agent) Compact(ctx context.Context, onChunk func(string)) (string, erro
 		return response, err
 	}
 	return response, nil
+}
+
+func (a *Agent) compactViaKiroExtension(ctx context.Context, _ func(string)) (string, error) {
+	if !a.SupportsKiroExtension(MethodKiroCompact) {
+		return "", fmt.Errorf("%w: %s", ErrKiroExtensionNotAdvertised, MethodKiroCompact)
+	}
+	snap := a.compactionSnapshot()
+	a.mu.Lock()
+	a.state = "working"
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		if a.state != "stopped" {
+			a.state = "idle"
+		}
+		a.mu.Unlock()
+	}()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := a.transport.Send(MethodKiroCompact, map[string]string{"sessionId": a.SessionID})
+		result <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case err := <-result:
+		if err != nil {
+			return "", a.awaitProcessExitAfterTransportError(err)
+		}
+	}
+	if err := a.waitForAsyncCompaction(ctx, snap); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 // AsyncCallbacks holds callbacks for AskAsync.
@@ -1544,7 +1682,9 @@ func (a *Agent) ContextUsage() float64 {
 func (a *Agent) TurnMetrics() TurnMetrics {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.turnMetrics
+	metrics := a.turnMetrics
+	metrics.MeteringUsage = append([]MeteringItem(nil), metrics.MeteringUsage...)
+	return metrics
 }
 
 // StopReason returns the stopReason from the most recent completed prompt turn
@@ -1646,7 +1786,7 @@ func PreflightCheck(kiroCLI string) error {
 func PreflightCheckWithOptions(binary string, opts AgentOptions) error {
 	opts.LoadSessionID = ""
 	opts.MCPServers = nil
-	agent, err := StartAgent("preflight", binary, "/tmp", "", opts)
+	agent, err := StartAgent("preflight", binary, "/tmp", opts.InitialModel, opts)
 	if err != nil {
 		return fmt.Errorf("handshake failed: %w", err)
 	}

@@ -2,7 +2,9 @@ package acp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -32,6 +34,41 @@ func TestKiroProfileLaunchArgsIncludesFlags(t *testing.T) {
 	want := []string{"acp", "--agent-engine", "v2", "--trust-all-tools", "--model", "claude-sonnet-4.6", "--agent", "confident"}
 	if !equalStringSlices(args, want) {
 		t.Fatalf("kiro launchArgs = %v, want %v", args, want)
+	}
+}
+
+func TestKiroV3ProfileUsesSessionInputsWithoutV2Flags(t *testing.T) {
+	profile := kiroV3Profile()
+	args := profile.launchArgs("claude-sonnet", AgentOptions{
+		Agent:         "vibe",
+		TrustAllTools: true,
+		TrustTools:    "read",
+	})
+	want := []string{"acp", "--agent-engine", "v3", "--auth-method", "cli"}
+	if !equalStringSlices(args, want) {
+		t.Fatalf("Kiro V3 launchArgs = %v, want %v", args, want)
+	}
+
+	params := sessionParams("/workspace", "", nil)
+	profile.prepareNewSession(params, "claude-sonnet", AgentOptions{Agent: "vibe"})
+	raw, err := json.Marshal(params["_meta"])
+	if err != nil {
+		t.Fatalf("marshal session meta: %v", err)
+	}
+	if string(raw) != `{"kiro":{"modeId":"vibe","modelId":"claude-sonnet"}}` {
+		t.Fatalf("session meta = %s", raw)
+	}
+}
+
+func TestParseKiroAgentEngine(t *testing.T) {
+	if got, err := ParseKiroAgentEngine(""); err != nil || got != KiroAgentEngineV2 {
+		t.Fatalf("empty engine = %q, %v", got, err)
+	}
+	if got, err := ParseKiroAgentEngine(" V3 "); err != nil || got != KiroAgentEngineV3 {
+		t.Fatalf("v3 engine = %q, %v", got, err)
+	}
+	if _, err := ParseKiroAgentEngine("auto"); err == nil {
+		t.Fatal("unknown Kiro agent engine should fail")
 	}
 }
 
@@ -78,15 +115,24 @@ func TestOmpProfileLaunchArgsUsesOnlyOmpRuntimeFlags(t *testing.T) {
 	}
 }
 
-func TestProfileForSelectsDialect(t *testing.T) {
-	if profileFor(DialectKiro).launchArgs == nil || profileFor(DialectOmp).launchArgs == nil {
-		t.Fatal("both dialect profiles must populate launchArgs")
+func TestProfileForSelectsDialectAndKiroHarness(t *testing.T) {
+	v2, err := profileFor(DialectKiro, KiroAgentEngineV2)
+	if err != nil {
+		t.Fatalf("Kiro V2 profile: %v", err)
 	}
-	// kiro includes flags, omp does not — distinguishes the two profiles.
-	k := profileFor(DialectKiro).launchArgs("m", AgentOptions{TrustAllTools: true})
-	o := profileFor(DialectOmp).launchArgs("m", AgentOptions{TrustAllTools: true})
-	if len(o) >= len(k) {
-		t.Fatalf("omp args (%v) should be shorter than kiro args (%v)", o, k)
+	v3, err := profileFor(DialectKiro, KiroAgentEngineV3)
+	if err != nil {
+		t.Fatalf("Kiro V3 profile: %v", err)
+	}
+	omp, err := profileFor(DialectOmp, "")
+	if err != nil {
+		t.Fatalf("OMP profile: %v", err)
+	}
+	if len(v2.launchArgs("m", AgentOptions{TrustAllTools: true})) <= len(omp.launchArgs("m", AgentOptions{})) {
+		t.Fatal("Kiro V2 profile should include explicit V2 launch inputs")
+	}
+	if got := v3.launchArgs("", AgentOptions{}); len(got) != 5 || got[2] != "v3" || got[4] != "cli" {
+		t.Fatalf("Kiro V3 args = %v", got)
 	}
 }
 
@@ -230,6 +276,65 @@ func TestSetConfigOptionSupportsBooleanAndRefreshesState(t *testing.T) {
 	options := a.ConfigOptions()
 	if len(options) != 1 || options[0].CurrentValue != true {
 		t.Fatalf("config options = %+v", options)
+	}
+}
+
+func TestKiroV3CompactRequiresAdvertisedExtensionAndWaitsForMetrics(t *testing.T) {
+	unsupported := &Agent{profile: kiroV3Profile()}
+	if _, err := unsupported.Compact(context.Background(), nil); !errors.Is(err, ErrKiroExtensionNotAdvertised) {
+		t.Fatalf("unsupported Compact error = %v", err)
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	out := newRequestBuffer()
+	tr := NewTransport(pr, out, 0)
+	go func() { _ = tr.ReadLoop() }()
+
+	a := &Agent{
+		SessionID: "sid-v3",
+		transport: tr,
+		profile:   kiroV3Profile(),
+		initResult: &InitializeResult{AgentCapabilities: &AgentCapabilities{
+			Meta: &AgentCapabilitiesMeta{Kiro: &KiroAgentCapabilities{
+				ExtensionMethods: []string{MethodKiroCompact},
+			}},
+		}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Compact(ctx, nil)
+		done <- err
+	}()
+	waitForWrittenRequest(t, out)
+
+	var req capturedRPCRequest
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &req); err != nil {
+		t.Fatalf("request json: %v", err)
+	}
+	if req.Method != MethodKiroCompact || req.Params["sessionId"] != "sid-v3" {
+		t.Fatalf("compact request = %+v", req)
+	}
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"success":true}}` + "\n")); err != nil {
+		t.Fatalf("write rpc response: %v", err)
+	}
+	a.handleNotification(NotifUpdate, json.RawMessage(`{"update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"summarization_started","summarization":{"status":"running"}}}}}`))
+	a.handleNotification(NotifUpdate, json.RawMessage(`{"update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"summarization_completed","summarization":{"status":"success"}}}}}`))
+	a.handleNotification(NotifUpdate, json.RawMessage(`{"update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"context_usage","usagePercentage":17.5}}}}`))
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Compact: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Compact did not finish")
+	}
+	if got := a.ContextUsage(); got != 17.5 {
+		t.Fatalf("context usage = %v, want 17.5", got)
 	}
 }
 

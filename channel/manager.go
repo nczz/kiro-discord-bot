@@ -44,6 +44,7 @@ type Manager struct {
 	conversationLeases map[string]*conversationLease
 	store              *SessionStore
 	kiroCLI            string
+	kiroAgentEngine    acp.KiroAgentEngine
 	ompPath            string
 	ompProfile         string
 	ompSessionDir      string
@@ -90,7 +91,7 @@ type Manager struct {
 	capacitySnapshot   func() agentCapacitySnapshot
 	agentProfile       string // --agent flag
 	trustAllTools      bool   // --trust-all-tools
-	trustTools         string // --trust-tools <names>
+	trustTools         string // Kiro V2 --trust-tools launch allowlist
 	mcpPolicies        *MCPPolicyStore
 	agentRuntimeHome   string
 	mcpProxyCommand    string
@@ -194,6 +195,7 @@ type ManagerConfig struct {
 	DiscordSession       *discordgo.Session
 	Store                *SessionStore // set by bot.go after creation
 	KiroCLIPath          string
+	KiroAgentEngine      acp.KiroAgentEngine
 	OMPPath              string
 	OMPProfile           string
 	OMPSessionDir        string
@@ -247,6 +249,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		discord:             cfg.DiscordSession,
 		store:               cfg.Store,
 		kiroCLI:             cfg.KiroCLIPath,
+		kiroAgentEngine:     cfg.KiroAgentEngine,
 		ompPath:             cfg.OMPPath,
 		ompProfile:          strings.TrimSpace(cfg.OMPProfile),
 		ompSessionDir:       DefaultOMPSessionDir(cfg.DataDir, cfg.OMPSessionDir),
@@ -874,12 +877,13 @@ func pathWithinRoot(path, root string) bool {
 
 func (m *Manager) agentOpts() acp.AgentOptions {
 	return acp.AgentOptions{
-		MaxBuffer:     m.maxScannerBuffer,
-		Agent:         m.agentProfile,
-		TrustAllTools: m.trustAllTools,
-		TrustTools:    m.trustTools,
-		BotName:       "kiro-discord-bot",
-		BotVersion:    m.botVersion,
+		MaxBuffer:       m.maxScannerBuffer,
+		Agent:           m.agentProfile,
+		TrustAllTools:   m.trustAllTools,
+		TrustTools:      m.trustTools,
+		KiroAgentEngine: m.kiroAgentEngine,
+		BotName:         "kiro-discord-bot",
+		BotVersion:      m.botVersion,
 	}
 }
 
@@ -3615,8 +3619,7 @@ func (m *Manager) preflightAgentOptions() acp.AgentOptions {
 
 func (m *Manager) preflightAgentOptionsFor(dialect acp.Dialect) acp.AgentOptions {
 	opts := m.agentOptsForChannel("")
-	opts.TrustAllTools = true
-	opts.TrustTools = ""
+	opts.InitialModel = m.defaultModel
 	opts.LoadSessionID = ""
 	opts.MCPServers = nil
 	return m.applyEngine(opts, dialect)

@@ -21,6 +21,23 @@ func (w notifyingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestPermissionTrustToolsDoesNotGrantBlanketApproval(t *testing.T) {
+	params := json.RawMessage(`{
+		"options":[
+			{"optionId":"allow","kind":"allow_once"},
+			{"optionId":"reject","kind":"reject_once"}
+		]
+	}`)
+	result := permissionRequestResult(AgentOptions{TrustTools: "read,grep"}, params)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal permission result: %v", err)
+	}
+	if !strings.Contains(string(raw), `"optionId":"reject"`) {
+		t.Fatalf("TRUST_TOOLS-only request must be denied: %s", raw)
+	}
+}
+
 func TestAgentProcessExitUnblocksPendingRequest(t *testing.T) {
 	wrote := make(notifyingWriter, 1)
 	transport := NewTransport(strings.NewReader(""), wrote, 0)
@@ -122,6 +139,34 @@ func TestInstallSessionResultPreservesNewerNotifications(t *testing.T) {
 	}
 	if commands := a.AvailableCommands(); len(commands) != 1 || commands[0].Name != "compact" {
 		t.Fatalf("available commands = %+v", commands)
+	}
+}
+
+func TestAgentAppliesKiroV3SessionInfo(t *testing.T) {
+	a := &Agent{}
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{
+			"sessionUpdate":"session_info_update",
+			"_meta":{"kiro":{"kind":"context_usage","usagePercentage":42.5}}
+		}
+	}`))
+	a.handleNotification(NotifUpdate, json.RawMessage(`{
+		"update":{
+			"sessionUpdate":"session_info_update",
+			"_meta":{"kiro":{
+				"kind":"turn_completion",
+				"elapsedTime":7300,
+				"promptTurnSummaries":[{"unit":"credit","usage":0.1767}]
+			}}
+		}
+	}`))
+
+	metrics := a.TurnMetrics()
+	if metrics.ContextUsage != 42.5 || metrics.TurnDurationMs != 7300 {
+		t.Fatalf("turn metrics = %+v", metrics)
+	}
+	if len(metrics.MeteringUsage) != 1 || metrics.MeteringUsage[0].Unit != "credit" || metrics.MeteringUsage[0].Value != 0.1767 {
+		t.Fatalf("metering usage = %+v", metrics.MeteringUsage)
 	}
 }
 
