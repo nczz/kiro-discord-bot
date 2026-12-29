@@ -12,7 +12,13 @@
 | 查看或管理排程 | `/cron-list` 或 `/monitor-list` |
 | 立刻跑一次 | `/cron-run <name>` 或 `/monitor-run <name>` |
 
-Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind` 可以建立 thread-targeted 一次性 reminder；之後必須在同一個 thread 使用 `/cron-list` 管理。
+Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind` 可在 parent channel 或 thread 建立一次性 reminder。兩者都由 parent channel 擁有；執行 `/remind` 的 exact channel/thread 則是 delivery target。
+
+`/cron-list` 會依 scope 顯示：
+
+- 在 parent channel 中，channel manager 可看到該 channel 擁有的所有 recurring jobs 與 reminders，包含投遞到 child threads 的 reminders。
+- 在 thread 中，channel manager 可看到 parent channel 的 recurring jobs，以及投遞到目前 exact thread 的 reminders；不會看到 sibling-thread reminders。
+- 沒有 channel management permission 的成員，只能在相同 parent/thread scope 中看到自己建立的一次性 reminders；不會看到 recurring jobs 或其他建立者的 reminders。
 
 ## 背景監控
 
@@ -55,11 +61,13 @@ Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind`
 
 啟用 `agent` 時，到期會請 agent 工作；否則 bot 只送出提醒文字。不論走哪一種執行路徑，完成後一次性 reminder 都會從 storage 移除，也不再出現在 `/cron-list`。
 
-`/cron-list` 會為尚未執行的一次性 reminder 顯示 pause/resume、edit 與 delete controls。Pause/resume 與 edit 都會使用 scheduler 的 guarded update path；edit 可以修改 name、未來 delivery time 與 content。只有 reminder 建立者或 channel manager 能更新；thread reminder 必須從同一個 exact thread 管理。
+`/cron-list` 會標示每筆排程的 delivery target，並提供 pause/resume、edit 與 delete controls。Edit 可修改 reminder 的 name、未來 delivery time 與 content。每次點擊 control 時，scheduler 都會重新驗證權限：reminder 建立者可從 parent-channel aggregate 或 exact delivery thread 管理自己的 reminder；channel manager 可管理 parent channel 擁有的所有排程。Recurring job 仍只允許 manager 管理。
+
+Agent-backed reminder 若投遞到既有 thread，會直接重用該 thread，不會再建立巢狀 scheduler thread。
 
 ## 進階：MCP 建立的排程
 
-Agent 只有在 channel policy 允許對應 bot-tools 時才能管理排程。Monitor bot-tools 另外要求已驗證 requester 對目標頻道具備 Discord Manage Channels 權限：
+Agent 只有在 channel policy 允許對應 bot-tools 時才能管理排程。List 與 mutation tools 需要已驗證的本地 Discord requester context。建立、更新或刪除 recurring cron 需要 channel management permission；reminder 建立者可列出、更新或刪除自己的 reminders。Monitor bot-tools 另外要求 requester 對目標頻道具備 Discord Manage Channels 權限：
 
 - `bot_create_reminder`：建立一次性 reminder，例如「10 分鐘後」或「明天 09:00」。
 - `bot_update_reminder`：修改尚未執行 reminder 的 name、未來 delivery time、content、enabled state 或 mentioned user。呼叫只會先排入更新；scheduler 通常在 60 秒內套用。
@@ -74,4 +82,4 @@ Create、update、delete 都會先寫成 pending action，再由 bot maintenance
 
 Cron job 與 monitor 都能在沒有人即時觸發時啟動未來 agent work。請綁定明確 channel owner、定期檢查 `/cron-list` 與 `/monitor-list`，並在只應讀資料的 channel 停用可寫 scheduler MCP tools。
 
-Discord 刪除目標 channel 或 thread 時，bot 會停用綁定該目標的 cron job、reminder、monitor 與 A2A policy，取消執行中的排程評估、丟棄 queued scheduler actions 與 egress，並撤銷 active WebShare session。Gateway Ready 後也會執行相同 reconciliation；每次排程執行在配置 agent 前還會檢查目標可用性，因此 bot 離線或啟動期間發生的刪除不會留下仍在運作的 automation。即使之後恢復存取，這些動作仍保持停用；operator 必須先檢視，再手動重新啟用。
+Discord 刪除 owner channel 時，bot 會停用該 channel 擁有的全部排程。刪除 reminder delivery thread 時，只停用投遞到該 thread 的 reminders，不影響 sibling reminders 或 parent-channel recurring jobs。刪除 scheduler-created execution thread 時，只會清除可重用的 thread reference，下一次 recurring run 可重新建立。Lifecycle coordinator 也會取消受影響的 active evaluation、丟棄 queued actions 與 egress，並在 Gateway Ready 後 reconcile missing targets。

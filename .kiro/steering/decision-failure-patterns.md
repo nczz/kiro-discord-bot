@@ -59,6 +59,42 @@ These are deliberate boundaries unless a new architecture task changes them:
 - Do not patch multi-bot coordination by weakening `requiresHumanMention`, peer filtering, MCP policy, or safe egress.
 - If reliable multi-bot orchestration becomes a product goal, design it as an explicit server-side architecture with owned routing, state, audit, and bot identity boundaries.
 
+### Scheduled Work Separates Owner Scope From Delivery Target
+
+Decision:
+
+- Every scheduled job has a parent-channel owner and a Discord delivery target. Recurring jobs normally use the same channel for both; a reminder created in a thread is owned by the parent channel and delivered to that exact thread.
+- Parent-channel schedule listings aggregate all jobs owned by the channel, including reminders delivered to child threads. Thread listings include parent recurring jobs and reminders for that exact thread, never sibling-thread reminders.
+- Schedule controls are reauthorized by the scheduler at mutation time. Channel managers may manage the complete owner inventory; an ordinary reminder creator may view and manage only their own reminder.
+
+Context:
+
+- The legacy scheduler overloaded one `channel_id` as administration scope, runtime/CWD scope, delivery target, and list filter. A reminder could be created successfully in a thread but remain invisible from the parent `/cron-list`.
+- Command documentation said thread reminders were supported while the interaction gate still rejected `/remind` and `/cron-list` in threads. Manager status could not overcome that channel-only rejection.
+- Requiring operators to enter every child thread to discover schedules violates the parent channel's ownership model and makes operational review incomplete.
+
+Rejected alternatives:
+
+- Special-casing one requester, reminder, thread, or manager ID was rejected because the defect was in the shared ownership model.
+- Showing every sibling-thread reminder in every thread was rejected because it leaks unrelated thread-local work and creates a noisy local view.
+- Treating a scheduler-created execution thread as the job owner or delivery target was rejected because deleting that output thread should allow recreation, not disable the recurring job.
+- Authorizing buttons only when `/cron-list` is rendered was rejected because Discord components can outlive permission changes.
+
+Current scope:
+
+- Persistence keeps legacy `channel_id` as the delivery-target JSON key and adds `owner_channel_id`; legacy one-shot reminders recover owners from channel metadata and live Gateway state.
+- Scheduler runtime initialization, CWD, temporary agents, and usage attribution use the owner. Availability checks and notifications use the delivery target. Agent-backed reminders reuse an existing delivery thread rather than creating a nested thread.
+- Deleting an owner disables every owned schedule. Deleting a delivery thread disables reminders targeted there. Deleting a scheduler-created execution thread clears only its reusable reference.
+- Discord, WebShare, and bot-tools use the same parent aggregate/thread-local scope and creator/manager visibility rules. Recurring cron mutations remain manager-only.
+
+Future trigger:
+
+- Revisit the model only if schedules need multiple delivery targets, cross-parent ownership, role-based sharing beyond creator/manager, or a server-wide schedule inventory. Extend the explicit owner/target contract instead of overloading one Discord ID again.
+
+Verification:
+
+- Regression coverage must prove legacy migration, parent aggregation, sibling exclusion, creator filtering, manager access, mutation-time reauthorization, MCP parity, existing-thread reuse, and distinct owner/delivery lifecycle behavior.
+
 ### Strict Pure mcp-discord
 
 Decision:

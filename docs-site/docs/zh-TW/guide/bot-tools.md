@@ -70,7 +70,7 @@ Monitor tools 還有 manager gate：即使 channel policy 已啟用工具，`bot
 
 `bot-tools` session 會綁定目前 channel 或 thread target。工具呼叫若嘗試操作其他 channel，會回傳 channel-scope error。
 
-Recurring cron 管理在 runtime 中是 channel scope；thread ID 會依需要正規化成 parent channel。一次性 reminder 會保留精確的目前 delivery target：在 task thread 中建立的提醒會送回該 thread，只會列在同一 target，且只有建立者或 channel manager 能從該 target 更新。`bot_create_reminder` 會把已驗證的 Discord requester 記為建立者；tool arguments 不能自行指定 creator identity。
+Recurring cron administration 會正規化到 parent owner channel。一次性 reminder 會同時保存 owner 與 exact current delivery target。`bot_list_cron` 與 `/cron-list` 使用相同 aggregate 規則：parent target 包含投遞到 child threads 的 reminders；thread target 則包含 parent recurring jobs 與投遞到 exact thread 的 reminders。Channel manager 可看完整 scoped inventory；一般 requester 只看得到自己的 reminders。List 與 mutation tools 需要已驗證的本地 Discord context。Recurring mutations 只允許 manager；reminder 建立者可從 parent aggregate 或 exact delivery thread 更新、刪除自己的 reminder。
 
 Persistent memory 是 parent-channel scope。`bot_memory_add` 只在使用者明確說「記住」時預設可用，會拒絕看似 secret 的文字，透過 pending bot-side queue 寫入，並在 main bot 套用前先記錄 audit event。`bot_memory_remove` 與 `bot_memory_clear` 預設不啟用。
 

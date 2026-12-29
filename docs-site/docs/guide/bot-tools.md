@@ -70,7 +70,7 @@ Monitor tools are additionally manager-gated: `bot_list_monitor`, `bot_create_mo
 
 `bot-tools` sessions are bound to the current channel or thread target. Calls that try to operate on a different channel fail with a channel-scope error.
 
-Thread IDs are normalized to the parent channel for recurring cron management where the runtime stores scheduled work at channel scope. One-time reminders keep the exact current delivery target: a reminder created from a task thread is delivered to that thread, is listed only in that target, and can be updated only from that target by its creator or a channel manager. `bot_create_reminder` records the authenticated Discord requester as creator; creator identity cannot be supplied by tool arguments.
+Recurring cron administration is normalized to the parent owner channel. One-time reminders persist both that owner and the exact current delivery target. `bot_list_cron` follows the same aggregate rules as `/cron-list`: a parent target includes reminders delivered to child threads, while a thread target includes parent recurring jobs plus reminders for that exact thread. Channel managers see the complete scoped inventory; ordinary requesters see only their own reminders. List and mutation tools require authenticated local Discord context. Recurring mutations are manager-only, while reminder creators may update or delete their own reminder from the parent aggregate or exact delivery thread.
 
 Persistent memory is parent-channel scoped. `bot_memory_add` is default-enabled only for explicit "remember this" requests, rejects secret-like text, writes through the pending bot-side queue, and records an audit event before the main bot applies it. `bot_memory_remove` and `bot_memory_clear` are not default-enabled.
 

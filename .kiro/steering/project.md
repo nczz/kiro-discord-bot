@@ -71,6 +71,7 @@ docs/release.md  → release and deployment safety checklist
 ## Design Principles（設計原則）
 
 - **Silent mode 適用 channel-targeted 背景通知**：idle cleanup、agent 斷線、health restart 等非使用者主動觸發且送回工作 channel 的通知必須遵守 silent。部署層維運報表是由 operator 明確設定 endpoint 才啟用的 out-of-band sink，不屬於任何工作 channel，因此以「endpoint 未設定即停用」作為 suppression boundary。
+- **排程 owner 與 delivery target 必須分離**：parent channel 是 recurring job 與 reminder 的 administration/runtime owner；建立 reminder 的 exact channel/thread 是 delivery target。Parent `/cron-list` 聚合 owner inventory，thread view 只包含 parent recurring jobs 與 exact-thread reminders。Scheduler mutation 必須每次重驗 creator/manager 權限；不得再以單一 channel ID 同時承擔 owner、CWD、delivery 與 list scope。
 - **Root AGENTS.md 是跨 agent 入口**：任何 agent 進入專案時先讀 repo root `AGENTS.md`，再依任務讀本檔、`360-review-handoff.md`、`decision-failure-patterns.md` 或 feature-specific docs。`.kiro/steering` 是 Kiro 深層 steering，不應成為唯一跨 engine 契約。
 - **BotConfig 嵌入 ManagerConfig**：新增 Manager 設定只需改 `ManagerConfig` + `main.go` 兩處，不需逐欄位複製。
 - **Adapter 共用 botNotifier**：所有 heartbeat adapter 嵌入 `botNotifier`，Notify / IsSilent 不重複實作。

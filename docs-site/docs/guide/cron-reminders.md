@@ -12,7 +12,13 @@ Scheduling is channel-scoped automation. Use it for work with a clear owner and 
 | Review or manage scheduled work | `/cron-list` or `/monitor-list` |
 | Run a job immediately | `/cron-run <name>` or `/monitor-run <name>` |
 
-Create and manage recurring cron jobs and monitors in the parent channel. `/remind` may create a thread-targeted one-time reminder, and `/cron-list` must be used in that same thread to manage it.
+Create and manage recurring cron jobs and monitors in the parent channel. `/remind` may create a one-time reminder in either the parent channel or a thread. The parent channel owns both kinds of reminder, while the exact channel or thread where `/remind` was used remains the delivery target.
+
+`/cron-list` is scope-aware:
+
+- In the parent channel, a channel manager sees every recurring job and every reminder owned by that channel, including reminders delivered to child threads.
+- In a thread, a channel manager sees the parent channel's recurring jobs plus reminders delivered to that exact thread; sibling-thread reminders stay hidden.
+- A member without channel-management permission sees only their own one-time reminders in the same parent/thread scope. Recurring jobs and other creators' reminders stay hidden.
 
 ## Background monitors
 
@@ -55,11 +61,13 @@ Use `/remind` for one future delivery:
 
 If `agent` is enabled, the reminder asks the agent to work when due. Otherwise the bot sends the reminder text. After either execution path finishes, the one-time reminder is removed from storage and no longer appears in `/cron-list`.
 
-`/cron-list` shows pending one-time reminders with pause/resume, edit, and delete controls. Pause/resume and edit use the scheduler's guarded update path; editing can change the name, future delivery time, and content. Only the reminder creator or a channel manager can update it, and a thread reminder must be managed from that exact thread.
+`/cron-list` shows each job's delivery target and gives authorized users pause/resume, edit, and delete controls. Editing a reminder can change its name, future delivery time, and content. The scheduler rechecks authorization when every control is clicked: a reminder creator may manage their own reminder from its parent-channel aggregate or exact delivery thread, while a channel manager may manage every schedule owned by the parent channel. Recurring jobs remain manager-only.
+
+An agent-backed reminder delivered to an existing thread reuses that thread. It does not create a nested scheduler thread.
 
 ## Advanced: MCP-created jobs
 
-Agents can manage schedules through bot-tools only when the channel policy allows those tools. Monitor bot-tools also require an authenticated requester with Discord Manage Channels permission for the target channel:
+Agents can manage schedules through bot-tools only when the channel policy allows those tools. Listing and mutation tools require authenticated local Discord requester context. Recurring cron creation, updates, and deletion require channel-management permission; reminder creators may list, update, or delete their own reminders. Monitor bot-tools also require Discord Manage Channels permission for the target channel:
 
 - `bot_create_reminder`: create a one-time reminder such as "in 10 minutes" or "tomorrow 09:00".
 - `bot_update_reminder`: update a still-pending one-time reminder's name, future delivery time, content, enabled state, or mentioned user. The call queues the update; the scheduler normally applies it within 60 seconds.
@@ -74,4 +82,4 @@ During a silent monitor check, bot-tools write actions are disabled. The agent c
 
 Cron jobs and monitors can trigger future agent work without a person present. Keep them tied to a channel owner, review `/cron-list` and `/monitor-list` regularly, and disable write-capable scheduler MCP tools in channels that should only read data.
 
-When Discord deletes a target channel or thread, the bot disables cron jobs, reminders, monitors, and A2A policy bound to that target; cancels active scheduled evaluation; discards queued scheduler actions and egress; and revokes active WebShare sessions. The same reconciliation runs after Gateway Ready, and every scheduled execution checks target availability before allocating an agent, so a deletion that happened while the bot was offline or during startup does not leave automation running. These actions stay disabled if access is later restored and must be reviewed before an operator enables them again.
+When Discord deletes an owner channel, the bot disables every schedule it owns. When Discord deletes a reminder's delivery thread, the bot disables reminders delivered there without disabling unrelated sibling reminders or parent-channel recurring jobs. Deleting a scheduler-created execution thread only clears the reusable thread reference, so the next recurring run can create a replacement. The lifecycle coordinator also cancels affected active evaluation, discards queued actions and egress, and reconciles missing targets after Gateway Ready.
