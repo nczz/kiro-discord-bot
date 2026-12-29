@@ -1528,7 +1528,7 @@ func (b *Bot) handleAutocomplete(ds *discordgo.Session, i *discordgo.Interaction
 			}
 		}
 	} else {
-		for _, job := range b.cronStore.ListByChannel(i.ChannelID) {
+		for _, job := range b.cronStore.ListByOwner(i.ChannelID) {
 			if typed == "" || strings.Contains(strings.ToLower(job.Name), typed) {
 				choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
 					Name:  secrets.RedactEnv(job.Name),

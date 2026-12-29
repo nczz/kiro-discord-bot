@@ -462,13 +462,14 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			action := pendingAction{
 				Action: "create",
 				Job: &pendingJob{
-					Name:        strings.TrimSpace(name),
-					Schedule:    strings.TrimSpace(schedule),
-					Prompt:      strings.TrimSpace(prompt),
-					ChannelID:   ownerChannelID,
-					GuildID:     strings.TrimSpace(guildID),
-					CreatedBy:   strings.TrimSpace(createdBy),
-					CreatedByID: createdByID,
+					Name:            strings.TrimSpace(name),
+					Schedule:        strings.TrimSpace(schedule),
+					Prompt:          strings.TrimSpace(prompt),
+					OwnerChannelID:  ownerChannelID,
+					TargetChannelID: ownerChannelID,
+					GuildID:         strings.TrimSpace(guildID),
+					CreatedBy:       strings.TrimSpace(createdBy),
+					CreatedByID:     createdByID,
 				},
 			}
 			if err := validatePendingAction(action); err != nil {
@@ -497,6 +498,10 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err := validateBoundChannel(channelID); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			ownerChannelID, err := cronOwnerChannelID(channelID)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			targetChannelID := deliveryChannelID(channelID)
 			guildID, err := boundGuildID(req.GetString("guild_id", ""))
 			if err != nil {
@@ -517,16 +522,17 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			action := pendingAction{
 				Action: "create_reminder",
 				Job: &pendingJob{
-					Name:          name,
-					ScheduleHuman: strings.TrimSpace(timeInput),
-					Prompt:        content,
-					ChannelID:     targetChannelID,
-					GuildID:       guildID,
-					CreatedBy:     firstNonEmpty(actor.RequesterName, actor.RequesterID),
-					CreatedByID:   actor.RequesterID,
-					NextRun:       target.Format(time.RFC3339),
-					MentionID:     mentionUserID,
-					OneShot:       true,
+					Name:            name,
+					ScheduleHuman:   strings.TrimSpace(timeInput),
+					Prompt:          content,
+					OwnerChannelID:  ownerChannelID,
+					TargetChannelID: targetChannelID,
+					GuildID:         guildID,
+					CreatedBy:       firstNonEmpty(actor.RequesterName, actor.RequesterID),
+					CreatedByID:     actor.RequesterID,
+					NextRun:         target.Format(time.RFC3339),
+					MentionID:       mentionUserID,
+					OneShot:         true,
 				},
 			}
 			if err := validatePendingAction(action); err != nil {
@@ -616,7 +622,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			action := pendingAction{
 				Action:           "update_reminder",
 				JobID:            strings.TrimSpace(jobID),
-				ChannelID:        targetChannelID,
+				ContextChannelID: targetChannelID,
 				ReminderUpdate:   update,
 				ActorID:          strings.TrimSpace(actor.RequesterID),
 				CanManageChannel: actor.CanManageChannel,
@@ -668,7 +674,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				}
 				update.Enabled = &v
 			}
-			action := pendingAction{Action: "update", JobID: strings.TrimSpace(jobID), ChannelID: ownerChannelID, Update: update}
+			action := pendingAction{Action: "update", JobID: strings.TrimSpace(jobID), ContextChannelID: ownerChannelID, Update: update}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -881,9 +887,9 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			action := pendingAction{
-				Action:    "delete",
-				JobID:     strings.TrimSpace(jobID),
-				ChannelID: ownerChannelID,
+				Action:           "delete",
+				JobID:            strings.TrimSpace(jobID),
+				ContextChannelID: ownerChannelID,
 			}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -1955,7 +1961,9 @@ func authorizeReminderUpdate(job *heartbeat.CronJob, targetChannelID string, act
 	if !job.OneShot {
 		return heartbeat.ErrReminderNotOneShot
 	}
-	if strings.TrimSpace(job.ChannelID) != strings.TrimSpace(targetChannelID) {
+	targetChannelID = strings.TrimSpace(targetChannelID)
+	if strings.TrimSpace(job.TargetChannelID) != targetChannelID &&
+		strings.TrimSpace(job.OwnerChannelID) != targetChannelID {
 		return heartbeat.ErrReminderWrongTarget
 	}
 	actorID := strings.TrimSpace(actor.RequesterID)
@@ -2351,25 +2359,26 @@ func dirExists(path string) bool {
 // --- Cron pending mechanism ---
 
 type pendingJob struct {
-	Name          string `json:"name"`
-	Schedule      string `json:"schedule"`
-	ScheduleHuman string `json:"schedule_human,omitempty"`
-	Prompt        string `json:"prompt"`
-	ChannelID     string `json:"channel_id"`
-	GuildID       string `json:"guild_id"`
-	CreatedBy     string `json:"created_by,omitempty"`
-	CreatedByID   string `json:"created_by_id,omitempty"`
-	NextRun       string `json:"next_run,omitempty"`
-	MentionID     string `json:"mention_id,omitempty"`
-	OneShot       bool   `json:"one_shot,omitempty"`
-	UseAgent      bool   `json:"use_agent,omitempty"`
+	Name            string `json:"name"`
+	Schedule        string `json:"schedule"`
+	ScheduleHuman   string `json:"schedule_human,omitempty"`
+	Prompt          string `json:"prompt"`
+	OwnerChannelID  string `json:"owner_channel_id,omitempty"`
+	TargetChannelID string `json:"channel_id"`
+	GuildID         string `json:"guild_id"`
+	CreatedBy       string `json:"created_by,omitempty"`
+	CreatedByID     string `json:"created_by_id,omitempty"`
+	NextRun         string `json:"next_run,omitempty"`
+	MentionID       string `json:"mention_id,omitempty"`
+	OneShot         bool   `json:"one_shot,omitempty"`
+	UseAgent        bool   `json:"use_agent,omitempty"`
 }
 
 type pendingAction struct {
 	Action           string                    `json:"action"` // "create", "create_reminder", "update", "update_reminder", or "delete"
 	Job              *pendingJob               `json:"job,omitempty"`
 	JobID            string                    `json:"job_id,omitempty"`
-	ChannelID        string                    `json:"channel_id,omitempty"`
+	ContextChannelID string                    `json:"channel_id,omitempty"`
 	Update           *heartbeat.CronUpdate     `json:"update,omitempty"`
 	ReminderUpdate   *heartbeat.ReminderUpdate `json:"reminder_update,omitempty"`
 	ActorID          string                    `json:"actor_id,omitempty"`
@@ -2509,6 +2518,20 @@ func validateMonitorPendingAction(action heartbeat.MonitorPendingAction) error {
 	return nil
 }
 
+func normalizePendingJob(job *pendingJob) {
+	if job == nil {
+		return
+	}
+	job.OwnerChannelID = strings.TrimSpace(job.OwnerChannelID)
+	job.TargetChannelID = strings.TrimSpace(job.TargetChannelID)
+	if job.TargetChannelID == "" {
+		job.TargetChannelID = job.OwnerChannelID
+	}
+	if job.OwnerChannelID == "" {
+		job.OwnerChannelID = job.TargetChannelID
+	}
+}
+
 func validatePendingAction(action pendingAction) error {
 	switch action.Action {
 	case "create":
@@ -2518,11 +2541,11 @@ func validatePendingAction(action pendingAction) error {
 		action.Job.Name = strings.TrimSpace(action.Job.Name)
 		action.Job.Schedule = strings.TrimSpace(action.Job.Schedule)
 		action.Job.Prompt = strings.TrimSpace(action.Job.Prompt)
-		action.Job.ChannelID = strings.TrimSpace(action.Job.ChannelID)
+		normalizePendingJob(action.Job)
 		action.Job.GuildID = strings.TrimSpace(action.Job.GuildID)
 		action.Job.CreatedBy = strings.TrimSpace(action.Job.CreatedBy)
 		action.Job.CreatedByID = strings.TrimSpace(action.Job.CreatedByID)
-		if action.Job.Name == "" || action.Job.Schedule == "" || action.Job.Prompt == "" || action.Job.ChannelID == "" || action.Job.GuildID == "" {
+		if action.Job.Name == "" || action.Job.Schedule == "" || action.Job.Prompt == "" || action.Job.OwnerChannelID == "" || action.Job.TargetChannelID == "" || action.Job.GuildID == "" {
 			return fmt.Errorf("create action requires name, schedule, prompt, channel_id, and guild_id")
 		}
 		if _, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(action.Job.Schedule); err != nil {
@@ -2535,24 +2558,24 @@ func validatePendingAction(action pendingAction) error {
 		action.Job.Name = strings.TrimSpace(action.Job.Name)
 		action.Job.ScheduleHuman = strings.TrimSpace(action.Job.ScheduleHuman)
 		action.Job.Prompt = strings.TrimSpace(action.Job.Prompt)
-		action.Job.ChannelID = strings.TrimSpace(action.Job.ChannelID)
+		normalizePendingJob(action.Job)
 		action.Job.GuildID = strings.TrimSpace(action.Job.GuildID)
 		action.Job.CreatedBy = strings.TrimSpace(action.Job.CreatedBy)
 		action.Job.CreatedByID = strings.TrimSpace(action.Job.CreatedByID)
 		action.Job.NextRun = strings.TrimSpace(action.Job.NextRun)
 		action.Job.MentionID = strings.TrimSpace(action.Job.MentionID)
-		if action.Job.Name == "" || action.Job.Prompt == "" || action.Job.ChannelID == "" || action.Job.GuildID == "" || action.Job.NextRun == "" {
+		if action.Job.Name == "" || action.Job.Prompt == "" || action.Job.OwnerChannelID == "" || action.Job.TargetChannelID == "" || action.Job.GuildID == "" || action.Job.NextRun == "" {
 			return fmt.Errorf("create_reminder action requires name, time, content, channel_id, and guild_id")
 		}
 		if _, err := time.Parse(time.RFC3339, action.Job.NextRun); err != nil {
 			return fmt.Errorf("invalid reminder next_run: %w", err)
 		}
 	case "delete":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" {
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" {
 			return fmt.Errorf("delete action requires job_id and channel_id")
 		}
 	case "update":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" {
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" {
 			return fmt.Errorf("update action requires job_id and channel_id")
 		}
 		if action.Update == nil {
@@ -2562,7 +2585,7 @@ func validatePendingAction(action pendingAction) error {
 			return err
 		}
 	case "update_reminder":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" || strings.TrimSpace(action.ActorID) == "" {
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" || strings.TrimSpace(action.ActorID) == "" {
 			return fmt.Errorf("update_reminder action requires job_id, channel_id, and authenticated actor_id")
 		}
 		if action.ReminderUpdate == nil {

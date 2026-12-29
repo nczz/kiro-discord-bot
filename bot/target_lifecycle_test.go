@@ -35,7 +35,7 @@ func TestThreadDeleteDisablesDynamicWorkAndClearsTargetState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cronJob := &heartbeat.CronJob{ID: "cron-1", Name: "Reminder", ChannelID: "thread-1", GuildID: "guild-1", OneShot: true, Enabled: true, RunOnce: true, NextRun: "2099-01-01T00:00:00Z", Prompt: "notify"}
+	cronJob := &heartbeat.CronJob{ID: "cron-1", Name: "Reminder", OwnerChannelID: "parent-1", TargetChannelID: "thread-1", GuildID: "guild-1", OneShot: true, Enabled: true, RunOnce: true, NextRun: "2099-01-01T00:00:00Z", Prompt: "notify"}
 	if err := cronStore.Add(cronJob); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestChannelDeleteDisablesBoundCron(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", ChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
+	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestCategoryDeleteDoesNotDisableChildChannelWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", ChannelID: "child-channel", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
+	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", OwnerChannelID: "child-channel", TargetChannelID: "child-channel", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestReadyReconciliationDisablesWorkForTargetDeletedWhileOffline(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", ChannelID: "deleted-channel", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
+	job := &heartbeat.CronJob{ID: "cron-1", Name: "Daily", OwnerChannelID: "deleted-channel", TargetChannelID: "deleted-channel", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}

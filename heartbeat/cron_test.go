@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nczz/kiro-discord-bot/acp"
+	"github.com/nczz/kiro-discord-bot/internal/channelmeta"
 	L "github.com/nczz/kiro-discord-bot/locale"
 )
 
@@ -20,6 +21,10 @@ type fakeCronDeps struct {
 	uninitialized        bool
 	startCalls           int
 	startCWD             string
+	startChannel         string
+	initializedChannel   string
+	cwdChannel           string
+	availableTarget      string
 	recordCalls          int
 	recordJobID          string
 	recordThread         string
@@ -45,16 +50,21 @@ type fakeCronDeps struct {
 	targetUnavailable    bool
 }
 
-func (f *fakeCronDeps) StartTempAgent(_, cwd, _, _ string) (*acp.Agent, error) {
+func (f *fakeCronDeps) StartTempAgent(_, cwd, _, channelID string) (*acp.Agent, error) {
 	f.startCalls++
 	f.startCWD = cwd
+	f.startChannel = channelID
 	return &acp.Agent{}, nil
 }
 
-func (f *fakeCronDeps) StopTempAgent(*acp.Agent)    {}
-func (f *fakeCronDeps) TargetAvailable(string) bool { return !f.targetUnavailable }
+func (f *fakeCronDeps) StopTempAgent(*acp.Agent) {}
+func (f *fakeCronDeps) TargetAvailable(channelID string) bool {
+	f.availableTarget = channelID
+	return !f.targetUnavailable
+}
 
-func (f *fakeCronDeps) ChannelInitialized(string) bool {
+func (f *fakeCronDeps) ChannelInitialized(channelID string) bool {
+	f.initializedChannel = channelID
 	return !f.uninitialized
 }
 
@@ -66,7 +76,8 @@ func (f *fakeCronDeps) UsageLimitRejection(_ string, userID string) (string, boo
 	return f.usageLimitMessage, f.usageLimitRejected
 }
 
-func (f *fakeCronDeps) ChannelCWD(string) string {
+func (f *fakeCronDeps) ChannelCWD(channelID string) string {
+	f.cwdChannel = channelID
 	if f.channelCWD == "" {
 		return "/channel/default"
 	}
@@ -114,6 +125,158 @@ func (f *fakeCronDeps) NotifyMention(channelID, msg, userID string) {
 	f.notifyMentionChannel = channelID
 	f.notifyMentionMsg = msg
 	f.notifyMentionUser = userID
+}
+
+func TestCronStoreMigratesLegacyThreadReminderOwner(t *testing.T) {
+	dir := t.TempDir()
+	if err := channelmeta.Upsert(dir, channelmeta.Entry{
+		ID:              "thread-1",
+		GuildID:         "guild-1",
+		Type:            "thread",
+		ParentChannelID: "channel-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cronDir := filepath.Join(dir, "cron")
+	if err := os.MkdirAll(cronDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"reminder-1":{"id":"reminder-1","name":"Legacy","channel_id":"thread-1","guild_id":"guild-1","prompt":"notify","enabled":true,"one_shot":true}}`
+	if err := os.WriteFile(filepath.Join(cronDir, "cron.json"), []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, ok := store.Get("reminder-1")
+	if !ok {
+		t.Fatal("legacy reminder missing after migration")
+	}
+	if job.OwnerChannelID != "channel-1" || job.TargetChannelID != "thread-1" {
+		t.Fatalf("migrated reminder owner/target = %q/%q", job.OwnerChannelID, job.TargetChannelID)
+	}
+
+	persisted, err := os.ReadFile(filepath.Join(cronDir, "cron.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(persisted), `"owner_channel_id": "channel-1"`) ||
+		!strings.Contains(string(persisted), `"channel_id": "thread-1"`) {
+		t.Fatalf("migration was not persisted: %s", persisted)
+	}
+}
+
+func TestCronStoreReconcilesLegacyReminderOwnerFromLiveState(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "reminder-1", Name: "Legacy", TargetChannelID: "thread-1",
+		GuildID: "guild-1", Prompt: "notify", Enabled: true, OneShot: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileOwnerChannels(func(targetID string) string {
+		if targetID == "thread-1" {
+			return "channel-1"
+		}
+		return ""
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := store.Get(job.ID)
+	if !ok || got.OwnerChannelID != "channel-1" || got.TargetChannelID != "thread-1" {
+		t.Fatalf("reconciled reminder = %+v ok=%v", got, ok)
+	}
+}
+
+func TestCronStoreListForTargetScopesOwnerInventory(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []*CronJob{
+		{ID: "cron", Name: "Cron", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *"},
+		{ID: "parent", Name: "Parent reminder", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", OneShot: true},
+		{ID: "thread-1", Name: "Thread one", OwnerChannelID: "channel-1", TargetChannelID: "thread-1", OneShot: true},
+		{ID: "thread-2", Name: "Thread two", OwnerChannelID: "channel-1", TargetChannelID: "thread-2", OneShot: true},
+		{ID: "other", Name: "Other", OwnerChannelID: "channel-2", TargetChannelID: "channel-2", Schedule: "0 9 * * *"},
+	} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	parent := store.ListForTarget("channel-1", "channel-1")
+	if len(parent) != 4 {
+		t.Fatalf("parent inventory = %d jobs, want 4: %+v", len(parent), parent)
+	}
+	thread := store.ListForTarget("channel-1", "thread-1")
+	if len(thread) != 2 {
+		t.Fatalf("thread inventory = %d jobs, want recurring plus exact reminder: %+v", len(thread), thread)
+	}
+	got := map[string]bool{}
+	for _, job := range thread {
+		got[job.ID] = true
+	}
+	if !got["cron"] || !got["thread-1"] || got["parent"] || got["thread-2"] {
+		t.Fatalf("thread inventory IDs = %+v", got)
+	}
+}
+
+func TestCronTaskDisableExecutionThreadClearsReuseWithoutDisablingJob(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		ThreadID: "execution-thread", Schedule: "0 9 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+
+	count, err := task.DisableTarget("execution-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := store.Get(job.ID)
+	if count != 0 || !ok || !got.Enabled || got.ThreadID != "" {
+		t.Fatalf("execution-thread deletion count=%d job=%+v ok=%v", count, got, ok)
+	}
+}
+
+func TestCronExecuteUsesOwnerRuntimeAndDeliveryTarget(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeCronDeps{channelCWD: "/projects/owner"}
+	task := NewCronTask(store, deps, dir, "UTC", "guild-1", 5)
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "thread-1",
+		GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+
+	task.execute(job, time.Now().In(task.location))
+
+	if deps.availableTarget != "thread-1" {
+		t.Fatalf("availability target = %q, want thread-1", deps.availableTarget)
+	}
+	if deps.initializedChannel != "channel-1" || deps.cwdChannel != "channel-1" || deps.startChannel != "channel-1" {
+		t.Fatalf("runtime owner channels initialized/cwd/start = %q/%q/%q", deps.initializedChannel, deps.cwdChannel, deps.startChannel)
+	}
 }
 
 func TestNewCronTaskAppliesConfiguredTimeoutAndDefault(t *testing.T) {
@@ -199,13 +362,13 @@ func TestCronExecuteUsesConfiguredTimeout(t *testing.T) {
 	deps := &fakeCronDeps{}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 1)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 
 	before := time.Now().Add(time.Minute)
@@ -231,13 +394,13 @@ func TestCronExecuteLocalizesTimeoutFailure(t *testing.T) {
 	deps := &fakeCronDeps{askErr: context.DeadlineExceeded}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 10)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -261,15 +424,15 @@ func TestCronExecuteRecordsAgentUsage(t *testing.T) {
 	deps := &fakeCronDeps{}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:          "job-1",
-		Name:        "Daily",
-		ChannelID:   "channel-1",
-		GuildID:     "guild-1",
-		Schedule:    "0 0 * * *",
-		Prompt:      "Run",
-		Enabled:     true,
-		CreatedBy:   "alice",
-		CreatedByID: "user-1",
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
+		CreatedBy:       "alice",
+		CreatedByID:     "user-1",
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -299,14 +462,14 @@ func TestCronExecuteUsesCurrentChannelCWD(t *testing.T) {
 	deps := &fakeCronDeps{channelCWD: "/projects/current"}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		CWD:       "/legacy/job/cwd",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		CWD:             "/legacy/job/cwd",
+		Enabled:         true,
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -324,13 +487,13 @@ func TestCronExecuteBlocksUninitializedChannel(t *testing.T) {
 	deps := &fakeCronDeps{uninitialized: true}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -352,14 +515,14 @@ func TestCronExecuteBlocksUsageLimitBeforeStartingAgent(t *testing.T) {
 	deps := &fakeCronDeps{usageLimitRejected: true, usageLimitMessage: "Usage limit reached for daily window."}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:          "job-usage-limit",
-		Name:        "Daily",
-		ChannelID:   "channel-1",
-		GuildID:     "guild-1",
-		Schedule:    "0 0 * * *",
-		Prompt:      "Run",
-		Enabled:     true,
-		CreatedByID: "user-1",
+		ID:              "job-usage-limit",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
+		CreatedByID:     "user-1",
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -384,13 +547,13 @@ func TestCronExecuteBlocksMissingUsageOwnerBeforeStartingAgent(t *testing.T) {
 	deps := &fakeCronDeps{rejectEmptyOwner: true}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-missing-owner",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-missing-owner",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
@@ -413,13 +576,13 @@ func TestCronExecuteMarksResponseNotSentWhenSetupFails(t *testing.T) {
 	deps := &fakeCronDeps{askErr: context.Canceled, askSentSet: true, noThread: true}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
 
@@ -439,13 +602,13 @@ func TestCronExecuteRecordsUnsentAgentResponse(t *testing.T) {
 	deps := &fakeCronDeps{askSentSet: true}
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 0 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 0 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 	task.execute(job, time.Date(2026, 5, 28, 12, 0, 0, 0, task.location))
 
@@ -469,15 +632,15 @@ func TestCronExecuteOneShotReminderUsesMentionNotification(t *testing.T) {
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	now := time.Date(2026, 7, 6, 14, 30, 0, 0, task.location)
 	job := &CronJob{
-		ID:        "reminder-1",
-		Name:      "Drink water",
-		ChannelID: "thread-1",
-		GuildID:   "guild-1",
-		Prompt:    "drink water",
-		Enabled:   true,
-		OneShot:   true,
-		NextRun:   now.Format(time.RFC3339),
-		MentionID: "user-2",
+		ID:              "reminder-1",
+		Name:            "Drink water",
+		TargetChannelID: "thread-1",
+		GuildID:         "guild-1",
+		Prompt:          "drink water",
+		Enabled:         true,
+		OneShot:         true,
+		NextRun:         now.Format(time.RFC3339),
+		MentionID:       "user-2",
 	}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
@@ -508,7 +671,7 @@ func TestCronExecuteAgentOneShotReminderRemovesCompletedJob(t *testing.T) {
 	task := NewCronTask(store, deps, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	now := time.Now().In(task.location)
 	job := &CronJob{
-		ID: "agent-reminder-1", Name: "Check release", ChannelID: "channel-1", GuildID: "guild-1",
+		ID: "agent-reminder-1", Name: "Check release", TargetChannelID: "channel-1", GuildID: "guild-1",
 		Prompt: "check release", Enabled: true, OneShot: true, UseAgent: true,
 		CreatedByID: "user-1", NextRun: now.Format(time.RFC3339),
 	}
@@ -533,13 +696,13 @@ func TestCronBuildPromptDisplaysHistoryInCronTimezone(t *testing.T) {
 	}
 	task := NewCronTask(store, &fakeCronDeps{}, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 8 * * *",
-		Prompt:    "Run report",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 8 * * *",
+		Prompt:          "Run report",
+		Enabled:         true,
 	}
 
 	prompt := task.buildPrompt(job, []CronHistory{{
@@ -565,14 +728,14 @@ func TestCronRecalcAllPreservesOverdueNextRun(t *testing.T) {
 	now := time.Date(2026, 6, 11, 12, 0, 0, 0, task.location)
 	overdue := time.Date(2026, 6, 11, 9, 0, 0, 0, task.location).Format(time.RFC3339)
 	job := &CronJob{
-		ID:        "job-overdue",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 9 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
-		NextRun:   overdue,
+		ID:              "job-overdue",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 9 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
+		NextRun:         overdue,
 	}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
@@ -602,14 +765,14 @@ func TestCronRecalcAllRefreshesFutureNextRun(t *testing.T) {
 	staleFuture := time.Date(2026, 6, 20, 9, 0, 0, 0, task.location).Format(time.RFC3339)
 	want := time.Date(2026, 6, 12, 9, 0, 0, 0, task.location).Format(time.RFC3339)
 	job := &CronJob{
-		ID:        "job-future",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 9 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
-		NextRun:   staleFuture,
+		ID:              "job-future",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 9 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
+		NextRun:         staleFuture,
 	}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
@@ -639,12 +802,12 @@ func TestCronTaskRunIngestsPendingWhenNoJobsExist(t *testing.T) {
 	writePendingAction(t, filepath.Join(pendingDir, "create.json"), PendingAction{
 		Action: "create",
 		Job: &PendingJob{
-			Name:      "Morning check",
-			Schedule:  "0 9 * * *",
-			Prompt:    "run health check",
-			ChannelID: "channel-1",
-			GuildID:   "guild-1",
-			CreatedBy: "agent",
+			Name:            "Morning check",
+			Schedule:        "0 9 * * *",
+			Prompt:          "run health check",
+			TargetChannelID: "channel-1",
+			GuildID:         "guild-1",
+			CreatedBy:       "agent",
 		},
 	})
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "Asia/Taipei", "guild-1", 5)
@@ -656,7 +819,7 @@ func TestCronTaskRunIngestsPendingWhenNoJobsExist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jobs := store.ListByChannel("channel-1")
+	jobs := store.ListByOwner("channel-1")
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %+v, want one pending-created job", jobs)
 	}
@@ -676,15 +839,15 @@ func TestCronTaskRunIngestsPendingUpdateAndRecalculatesChangedSchedule(t *testin
 	}
 	oldNext := "2099-01-01T09:00:00+08:00"
 	job := &CronJob{
-		ID:            "job-1",
-		Name:          "Daily",
-		ChannelID:     "channel-1",
-		GuildID:       "guild-1",
-		Schedule:      "0 9 * * *",
-		ScheduleHuman: "0 9 * * *",
-		Prompt:        "Run",
-		Enabled:       true,
-		NextRun:       oldNext,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 9 * * *",
+		ScheduleHuman:   "0 9 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
+		NextRun:         oldNext,
 	}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
@@ -695,10 +858,10 @@ func TestCronTaskRunIngestsPendingUpdateAndRecalculatesChangedSchedule(t *testin
 	}
 	newSchedule := "0 10 * * *"
 	writePendingAction(t, filepath.Join(pendingDir, "update.json"), PendingAction{
-		Action:    "update",
-		JobID:     "job-1",
-		ChannelID: "channel-1",
-		Update:    &CronUpdate{Schedule: &newSchedule},
+		Action:           "update",
+		JobID:            "job-1",
+		ContextChannelID: "channel-1",
+		Update:           &CronUpdate{Schedule: &newSchedule},
 	})
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "Asia/Taipei", "guild-1", 5)
 
@@ -734,23 +897,23 @@ func TestCronStoreIngestPendingValidatesAndCreatesJobs(t *testing.T) {
 	writePendingAction(t, filepath.Join(pendingDir, "bad.json"), PendingAction{
 		Action: "create",
 		Job: &PendingJob{
-			Name:      "bad",
-			Schedule:  "not cron",
-			Prompt:    "run",
-			ChannelID: "channel-1",
-			GuildID:   "guild-1",
+			Name:            "bad",
+			Schedule:        "not cron",
+			Prompt:          "run",
+			TargetChannelID: "channel-1",
+			GuildID:         "guild-1",
 		},
 	})
 	writePendingAction(t, filepath.Join(pendingDir, "good.json"), PendingAction{
 		Action: "create",
 		Job: &PendingJob{
-			Name:        " good ",
-			Schedule:    "0 9 * * *",
-			Prompt:      " run ",
-			ChannelID:   " channel-1 ",
-			GuildID:     " guild-1 ",
-			CreatedBy:   " alice ",
-			CreatedByID: " user-1 ",
+			Name:            " good ",
+			Schedule:        "0 9 * * *",
+			Prompt:          " run ",
+			TargetChannelID: " channel-1 ",
+			GuildID:         " guild-1 ",
+			CreatedBy:       " alice ",
+			CreatedByID:     " user-1 ",
 		},
 	})
 
@@ -758,7 +921,7 @@ func TestCronStoreIngestPendingValidatesAndCreatesJobs(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("created = %+v, want one job", created)
 	}
-	jobs := store.ListByChannel("channel-1")
+	jobs := store.ListByOwner("channel-1")
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %+v, want one job", jobs)
 	}
@@ -784,16 +947,16 @@ func TestCronStoreIngestPendingCreatesOneShotReminder(t *testing.T) {
 	writePendingAction(t, filepath.Join(pendingDir, "reminder.json"), PendingAction{
 		Action: "create_reminder",
 		Job: &PendingJob{
-			Name:          " drink ",
-			ScheduleHuman: " +2m ",
-			Prompt:        " drink water ",
-			ChannelID:     " thread-1 ",
-			GuildID:       " guild-1 ",
-			CreatedBy:     " alice ",
-			CreatedByID:   " user-1 ",
-			NextRun:       nextRun,
-			MentionID:     " user-2 ",
-			OneShot:       true,
+			Name:            " drink ",
+			ScheduleHuman:   " +2m ",
+			Prompt:          " drink water ",
+			TargetChannelID: " thread-1 ",
+			GuildID:         " guild-1 ",
+			CreatedBy:       " alice ",
+			CreatedByID:     " user-1 ",
+			NextRun:         nextRun,
+			MentionID:       " user-2 ",
+			OneShot:         true,
 		},
 	})
 
@@ -801,7 +964,7 @@ func TestCronStoreIngestPendingCreatesOneShotReminder(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("created = %+v, want one reminder", created)
 	}
-	jobs := store.ListByChannel("thread-1")
+	jobs := store.ListByOwner("thread-1")
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %+v, want one thread reminder", jobs)
 	}
@@ -821,13 +984,13 @@ func TestCronStoreIngestPendingDeleteRequiresMatchingChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		ChannelID: "channel-1",
-		GuildID:   "guild-1",
-		Schedule:  "0 9 * * *",
-		Prompt:    "Run",
-		Enabled:   true,
+		ID:              "job-1",
+		Name:            "Daily",
+		TargetChannelID: "channel-1",
+		GuildID:         "guild-1",
+		Schedule:        "0 9 * * *",
+		Prompt:          "Run",
+		Enabled:         true,
 	}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
@@ -837,9 +1000,9 @@ func TestCronStoreIngestPendingDeleteRequiresMatchingChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePendingAction(t, filepath.Join(pendingDir, "wrong-channel.json"), PendingAction{
-		Action:    "delete",
-		JobID:     "job-1",
-		ChannelID: "channel-2",
+		Action:           "delete",
+		JobID:            "job-1",
+		ContextChannelID: "channel-2",
 	})
 	store.IngestPending(nil)
 	if _, ok := store.Get("job-1"); !ok {
@@ -847,9 +1010,9 @@ func TestCronStoreIngestPendingDeleteRequiresMatchingChannel(t *testing.T) {
 	}
 
 	writePendingAction(t, filepath.Join(pendingDir, "right-channel.json"), PendingAction{
-		Action:    "delete",
-		JobID:     "job-1",
-		ChannelID: "channel-1",
+		Action:           "delete",
+		JobID:            "job-1",
+		ContextChannelID: "channel-1",
 	})
 	store.IngestPending(nil)
 	if _, ok := store.Get("job-1"); ok {
@@ -915,7 +1078,7 @@ func TestCronStoreIngestPendingUpdatesOnlyOwningRecurringJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &CronJob{ID: "job-1", Name: "Daily", ChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 9 * * *", ScheduleHuman: "0 9 * * *", Prompt: "Run", Enabled: true}
+	job := &CronJob{ID: "job-1", Name: "Daily", TargetChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 9 * * *", ScheduleHuman: "0 9 * * *", Prompt: "Run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
@@ -924,12 +1087,12 @@ func TestCronStoreIngestPendingUpdatesOnlyOwningRecurringJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	disabled, newPrompt := false, "Run safely"
-	writePendingAction(t, filepath.Join(pendingDir, "wrong.json"), PendingAction{Action: "update", JobID: "job-1", ChannelID: "channel-2", Update: &CronUpdate{Enabled: &disabled}})
+	writePendingAction(t, filepath.Join(pendingDir, "wrong.json"), PendingAction{Action: "update", JobID: "job-1", ContextChannelID: "channel-2", Update: &CronUpdate{Enabled: &disabled}})
 	store.IngestPending(nil)
 	if got, _ := store.Get("job-1"); !got.Enabled {
 		t.Fatal("cross-channel update disabled job")
 	}
-	writePendingAction(t, filepath.Join(pendingDir, "right.json"), PendingAction{Action: "update", JobID: "job-1", ChannelID: "channel-1", Update: &CronUpdate{Enabled: &disabled, Prompt: &newPrompt}})
+	writePendingAction(t, filepath.Join(pendingDir, "right.json"), PendingAction{Action: "update", JobID: "job-1", ContextChannelID: "channel-1", Update: &CronUpdate{Enabled: &disabled, Prompt: &newPrompt}})
 	store.IngestPending(nil)
 	got, ok := store.Get("job-1")
 	if !ok || got.Enabled || got.Prompt != newPrompt {
@@ -942,7 +1105,7 @@ func TestApplyReminderUpdatePreservesImmutableFields(t *testing.T) {
 	oldRun := now.Add(time.Hour).Format(time.RFC3339)
 	newRun := now.Add(2 * time.Hour).Format(time.RFC3339)
 	job := &CronJob{
-		ID: "reminder-1", Name: "Old", ChannelID: "thread-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Old", TargetChannelID: "thread-1", GuildID: "guild-1",
 		Prompt: "old content", Enabled: true, OneShot: true, MentionID: "user-1",
 		CreatedByID: "user-1", UseAgent: true, NextRun: oldRun, ScheduleHuman: "+1h",
 	}
@@ -955,7 +1118,7 @@ func TestApplyReminderUpdatePreservesImmutableFields(t *testing.T) {
 	if job.Name != name || job.ScheduleHuman != scheduleHuman || job.NextRun != newRun || job.Prompt != content || job.MentionID != mention {
 		t.Fatalf("mutable fields not updated: %+v", job)
 	}
-	if job.ID != "reminder-1" || job.ChannelID != "thread-1" || job.GuildID != "guild-1" || job.CreatedByID != "user-1" || !job.UseAgent {
+	if job.ID != "reminder-1" || job.TargetChannelID != "thread-1" || job.GuildID != "guild-1" || job.CreatedByID != "user-1" || !job.UseAgent {
 		t.Fatalf("immutable fields changed: %+v", job)
 	}
 }
@@ -977,7 +1140,7 @@ func TestCronTaskUpdateReminderEnforcesOwnerTargetAndRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &CronJob{
-		ID: "reminder-1", Name: "Reminder", ChannelID: "thread-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Reminder", TargetChannelID: "thread-1", GuildID: "guild-1",
 		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "user-1",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
@@ -986,7 +1149,7 @@ func TestCronTaskUpdateReminderEnforcesOwnerTargetAndRunning(t *testing.T) {
 	}
 	task := NewCronTask(store, &fakeCronDeps{}, t.TempDir(), "Asia/Taipei", "guild-1", 5)
 	content := "new"
-	base := ReminderUpdateRequest{JobID: job.ID, ChannelID: "thread-1", ActorID: "user-2", Update: ReminderUpdate{Prompt: &content}}
+	base := ReminderUpdateRequest{JobID: job.ID, ContextChannelID: "thread-1", ActorID: "user-2", Update: ReminderUpdate{Prompt: &content}}
 	if _, err := task.UpdateReminder(base); !errors.Is(err, ErrReminderForbidden) {
 		t.Fatalf("non-owner error = %v, want ErrReminderForbidden", err)
 	}
@@ -994,11 +1157,11 @@ func TestCronTaskUpdateReminderEnforcesOwnerTargetAndRunning(t *testing.T) {
 	if _, err := task.UpdateReminder(base); err != nil {
 		t.Fatalf("manager update: %v", err)
 	}
-	base.ChannelID = "channel-1"
+	base.ContextChannelID = "channel-1"
 	if _, err := task.UpdateReminder(base); !errors.Is(err, ErrReminderWrongTarget) {
 		t.Fatalf("wrong-target error = %v, want ErrReminderWrongTarget", err)
 	}
-	base.ChannelID = "thread-1"
+	base.ContextChannelID = "thread-1"
 	task.running.Store(job.ID, true)
 	defer task.running.Delete(job.ID)
 	if _, err := task.UpdateReminder(base); !errors.Is(err, ErrReminderRunning) {
@@ -1013,7 +1176,7 @@ func TestCronTaskRunIngestsReminderUpdateBeforeDueScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &CronJob{
-		ID: "reminder-1", Name: "Reminder", ChannelID: "thread-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Reminder", TargetChannelID: "thread-1", GuildID: "guild-1",
 		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "user-1",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
@@ -1028,7 +1191,7 @@ func TestCronTaskRunIngestsReminderUpdateBeforeDueScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePendingAction(t, filepath.Join(pendingDir, "update-reminder.json"), PendingAction{
-		Action: "update_reminder", JobID: job.ID, ChannelID: "thread-1", ActorID: "user-1",
+		Action: "update_reminder", JobID: job.ID, ContextChannelID: "thread-1", ActorID: "user-1",
 		ReminderUpdate: &ReminderUpdate{Prompt: &content, ScheduleHuman: &human, NextRun: &nextRun},
 	})
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "Asia/Taipei", "guild-1", 5)
@@ -1048,7 +1211,7 @@ func TestCronStoreIngestPendingRetainsReminderUpdateAfterPersistenceFailure(t *t
 		t.Fatal(err)
 	}
 	job := &CronJob{
-		ID: "reminder-1", Name: "Reminder", ChannelID: "thread-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Reminder", TargetChannelID: "thread-1", GuildID: "guild-1",
 		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "user-1",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
@@ -1062,7 +1225,7 @@ func TestCronStoreIngestPendingRetainsReminderUpdateAfterPersistenceFailure(t *t
 	content := "updated"
 	pendingPath := filepath.Join(pendingDir, "update-reminder.json")
 	writePendingAction(t, pendingPath, PendingAction{
-		Action: "update_reminder", JobID: job.ID, ChannelID: "thread-1", ActorID: "user-1",
+		Action: "update_reminder", JobID: job.ID, ContextChannelID: "thread-1", ActorID: "user-1",
 		ReminderUpdate: &ReminderUpdate{Prompt: &content},
 	})
 	if err := os.Mkdir(filepath.Join(dir, "cron", "cron.json.tmp"), 0755); err != nil {

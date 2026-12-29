@@ -12,31 +12,36 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nczz/kiro-discord-bot/internal/channelmeta"
 )
 
-// CronJob defines a scheduled task.
+// CronJob defines a scheduled task. OwnerChannelID is the parent-channel
+// administration scope. TargetChannelID is the Discord delivery target and
+// retains the legacy channel_id JSON key for rollback-safe persistence.
 type CronJob struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ChannelID     string `json:"channel_id"`
-	GuildID       string `json:"guild_id"`
-	Schedule      string `json:"schedule"`       // cron expression (empty for one-shot)
-	ScheduleHuman string `json:"schedule_human"` // original user input
-	Prompt        string `json:"prompt"`
-	CWD           string `json:"cwd,omitempty"`
-	Model         string `json:"model,omitempty"`
-	HistoryLimit  int    `json:"history_limit"`
-	Enabled       bool   `json:"enabled"`
-	OneShot       bool   `json:"one_shot,omitempty"`
-	MentionID     string `json:"mention_id,omitempty"`
-	CreatedBy     string `json:"created_by"`
-	CreatedByID   string `json:"created_by_id,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	LastRun       string `json:"last_run,omitempty"`
-	ThreadID      string `json:"thread_id,omitempty"`
-	NextRun       string `json:"next_run,omitempty"`
-	UseAgent      bool   `json:"use_agent,omitempty"`
-	RunOnce       bool   `json:"run_once,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	OwnerChannelID  string `json:"owner_channel_id,omitempty"`
+	TargetChannelID string `json:"channel_id"`
+	GuildID         string `json:"guild_id"`
+	Schedule        string `json:"schedule"`       // cron expression (empty for one-shot)
+	ScheduleHuman   string `json:"schedule_human"` // original user input
+	Prompt          string `json:"prompt"`
+	CWD             string `json:"cwd,omitempty"`
+	Model           string `json:"model,omitempty"`
+	HistoryLimit    int    `json:"history_limit"`
+	Enabled         bool   `json:"enabled"`
+	OneShot         bool   `json:"one_shot,omitempty"`
+	MentionID       string `json:"mention_id,omitempty"`
+	CreatedBy       string `json:"created_by"`
+	CreatedByID     string `json:"created_by_id,omitempty"`
+	CreatedAt       string `json:"created_at"`
+	LastRun         string `json:"last_run,omitempty"`
+	ThreadID        string `json:"thread_id,omitempty"`
+	NextRun         string `json:"next_run,omitempty"`
+	UseAgent        bool   `json:"use_agent,omitempty"`
+	RunOnce         bool   `json:"run_once,omitempty"`
 }
 
 // CronUpdate is a validated partial update for a recurring cron job.
@@ -62,7 +67,7 @@ type ReminderUpdate struct {
 // ReminderUpdateRequest carries authenticated ownership and target context.
 type ReminderUpdateRequest struct {
 	JobID            string         `json:"job_id"`
-	ChannelID        string         `json:"channel_id"`
+	ContextChannelID string         `json:"channel_id"`
 	ActorID          string         `json:"actor_id"`
 	CanManageChannel bool           `json:"can_manage_channel,omitempty"`
 	Update           ReminderUpdate `json:"update"`
@@ -209,6 +214,7 @@ func ApplyReminderUpdate(job *CronJob, update ReminderUpdate, now time.Time) err
 type CronStore struct {
 	mu        sync.RWMutex
 	pendingMu sync.Mutex
+	dataDir   string
 	path      string
 	jobs      map[string]*CronJob // key: job ID
 }
@@ -219,16 +225,20 @@ func NewCronStore(dataDir string) (*CronStore, error) {
 		return nil, err
 	}
 	s := &CronStore{
-		path: filepath.Join(dir, "cron.json"),
-		jobs: make(map[string]*CronJob),
+		dataDir: dataDir,
+		path:    filepath.Join(dir, "cron.json"),
+		jobs:    make(map[string]*CronJob),
 	}
-	_ = s.load()
+	if err := s.load(); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	return s, nil
 }
 
 func (s *CronStore) Add(job *CronJob) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	normalizeCronJob(job, nil)
 	if job.ID == "" {
 		job.ID = randomID()
 	}
@@ -263,16 +273,17 @@ func (s *CronStore) Get(id string) (*CronJob, bool) {
 func (s *CronStore) Update(job *CronJob) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	normalizeCronJob(job, nil)
 	s.jobs[job.ID] = job
 	return s.save()
 }
 
-// DisableByChannel atomically disables every scheduled action bound to a
-// Discord target. RunOnce is cleared as well so an already queued manual run
-// cannot revive work after the target disappears.
-func (s *CronStore) DisableByChannel(channelID string) ([]string, error) {
-	channelID = strings.TrimSpace(channelID)
-	if channelID == "" {
+// DisableByTarget atomically disables scheduled actions owned by or delivered
+// to a Discord target. RunOnce is cleared so queued manual runs cannot revive
+// work after either the owner channel or delivery target disappears.
+func (s *CronStore) DisableByTarget(targetID string) ([]string, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
 		return nil, nil
 	}
 	s.mu.Lock()
@@ -281,15 +292,26 @@ func (s *CronStore) DisableByChannel(channelID string) ([]string, error) {
 	previous := make(map[string]CronJob)
 	var disabled []string
 	for id, job := range s.jobs {
-		if job == nil || strings.TrimSpace(job.ChannelID) != channelID || (!job.Enabled && !job.RunOnce) {
+		if job == nil {
+			continue
+		}
+		ownerOrTarget := strings.TrimSpace(job.OwnerChannelID) == targetID ||
+			strings.TrimSpace(job.TargetChannelID) == targetID
+		executionThread := strings.TrimSpace(job.ThreadID) == targetID
+		if !ownerOrTarget && !executionThread {
 			continue
 		}
 		previous[id] = *job
-		job.Enabled = false
-		job.RunOnce = false
-		disabled = append(disabled, id)
+		if ownerOrTarget && (job.Enabled || job.RunOnce) {
+			job.Enabled = false
+			job.RunOnce = false
+			disabled = append(disabled, id)
+		}
+		if executionThread {
+			job.ThreadID = ""
+		}
 	}
-	if len(disabled) == 0 {
+	if len(previous) == 0 {
 		return nil, nil
 	}
 	if err := s.save(); err != nil {
@@ -302,13 +324,13 @@ func (s *CronStore) DisableByChannel(channelID string) ([]string, error) {
 	return disabled, nil
 }
 
-// DeactivateChannel serializes pending-action ingestion with persisted job
-// disablement so a queued create/update cannot race the target lifecycle event.
-func (s *CronStore) DeactivateChannel(channelID string) ([]string, int, error) {
+// DeactivateTarget serializes pending-action ingestion with persisted job
+// disablement so a queued create/update cannot race target lifecycle events.
+func (s *CronStore) DeactivateTarget(targetID string) ([]string, int, error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	disabled, err := s.DisableByChannel(channelID)
-	pending, pendingErr := s.discardPendingByChannelLocked(channelID)
+	disabled, err := s.DisableByTarget(targetID)
+	pending, pendingErr := s.discardPendingByChannelLocked(targetID)
 	return disabled, pending, errors.Join(err, pendingErr)
 }
 
@@ -324,7 +346,9 @@ func (s *CronStore) updateReminder(req ReminderUpdateRequest, now time.Time) (*C
 	if !existing.OneShot {
 		return nil, ErrReminderNotOneShot
 	}
-	if strings.TrimSpace(existing.ChannelID) != strings.TrimSpace(req.ChannelID) {
+	contextID := strings.TrimSpace(req.ContextChannelID)
+	if contextID != strings.TrimSpace(existing.OwnerChannelID) &&
+		contextID != strings.TrimSpace(existing.TargetChannelID) {
 		return nil, ErrReminderWrongTarget
 	}
 	actorID := strings.TrimSpace(req.ActorID)
@@ -349,15 +373,52 @@ func (s *CronStore) updateReminder(req ReminderUpdateRequest, now time.Time) (*C
 	return &result, nil
 }
 
-func (s *CronStore) ListByChannel(channelID string) []*CronJob {
+// ListByOwner returns every schedule administered by one parent channel.
+func (s *CronStore) ListByOwner(ownerChannelID string) []*CronJob {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []*CronJob
-	for _, j := range s.jobs {
-		if j.ChannelID == channelID {
-			cp := *j
+	for _, job := range s.jobs {
+		if job.OwnerChannelID == ownerChannelID {
+			cp := *job
 			out = append(out, &cp)
 		}
+	}
+	return out
+}
+
+// ListForTarget returns the parent-channel schedules relevant to one Discord
+// context. Parent-channel context receives the complete owner inventory;
+// thread context receives recurring schedules plus reminders delivered there.
+func (s *CronStore) ListForTarget(ownerChannelID, targetChannelID string) []*CronJob {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []*CronJob
+	for _, job := range s.jobs {
+		if job.OwnerChannelID != ownerChannelID {
+			continue
+		}
+		if ownerChannelID != targetChannelID && job.OneShot && job.TargetChannelID != targetChannelID {
+			continue
+		}
+		cp := *job
+		out = append(out, &cp)
+	}
+	return out
+}
+
+// ListAffectedByTarget returns jobs owned by, delivered to, or currently
+// executing in a target.
+func (s *CronStore) ListAffectedByTarget(targetID string) []*CronJob {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []*CronJob
+	for _, job := range s.jobs {
+		if job.OwnerChannelID != targetID && job.TargetChannelID != targetID && job.ThreadID != targetID {
+			continue
+		}
+		cp := *job
+		out = append(out, &cp)
 	}
 	return out
 }
@@ -373,13 +434,13 @@ func (s *CronStore) All() []*CronJob {
 	return out
 }
 
-// FindByName finds a job by name within a channel.
-func (s *CronStore) FindByName(channelID, name string) (*CronJob, bool) {
+// FindByOwnerAndName finds a job by name within an owner channel.
+func (s *CronStore) FindByOwnerAndName(ownerChannelID, name string) (*CronJob, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, j := range s.jobs {
-		if j.ChannelID == channelID && j.Name == name {
-			cp := *j
+	for _, job := range s.jobs {
+		if job.OwnerChannelID == ownerChannelID && job.Name == name {
+			cp := *job
 			return &cp, true
 		}
 	}
@@ -391,7 +452,71 @@ func (s *CronStore) load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, &s.jobs)
+	if err := json.Unmarshal(data, &s.jobs); err != nil {
+		return err
+	}
+	metadata, err := channelmeta.Read(s.dataDir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, job := range s.jobs {
+		if normalizeCronJob(job, metadata) {
+			changed = true
+		}
+	}
+	if changed {
+		return s.save()
+	}
+	return nil
+}
+
+// ReconcileOwnerChannels repairs legacy one-shot reminders after Discord state
+// is available. New jobs already persist owner and target independently.
+func (s *CronStore) ReconcileOwnerChannels(parentForTarget func(string) string) error {
+	if parentForTarget == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, job := range s.jobs {
+		if job == nil || !job.OneShot || job.OwnerChannelID != job.TargetChannelID {
+			continue
+		}
+		if parent := strings.TrimSpace(parentForTarget(job.TargetChannelID)); parent != "" && parent != job.TargetChannelID {
+			job.OwnerChannelID = parent
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.save()
+}
+
+func normalizeCronJob(job *CronJob, metadata map[string]channelmeta.Entry) bool {
+	if job == nil {
+		return false
+	}
+	originalOwner := job.OwnerChannelID
+	originalTarget := job.TargetChannelID
+	job.OwnerChannelID = strings.TrimSpace(job.OwnerChannelID)
+	job.TargetChannelID = strings.TrimSpace(job.TargetChannelID)
+	if job.TargetChannelID == "" {
+		job.TargetChannelID = job.OwnerChannelID
+	}
+	if job.OwnerChannelID == "" {
+		job.OwnerChannelID = job.TargetChannelID
+		if job.OneShot && metadata != nil {
+			if entry, ok := metadata[job.TargetChannelID]; ok {
+				if parent := strings.TrimSpace(entry.ParentChannelID); parent != "" {
+					job.OwnerChannelID = parent
+				}
+			}
+		}
+	}
+	return originalOwner != job.OwnerChannelID || originalTarget != job.TargetChannelID
 }
 
 func (s *CronStore) save() error {
@@ -417,7 +542,7 @@ type PendingAction struct {
 	Action           string          `json:"action"` // "create", "create_reminder", "update", "update_reminder", or "delete"
 	Job              *PendingJob     `json:"job,omitempty"`
 	JobID            string          `json:"job_id,omitempty"`
-	ChannelID        string          `json:"channel_id,omitempty"`
+	ContextChannelID string          `json:"channel_id,omitempty"`
 	Update           *CronUpdate     `json:"update,omitempty"`
 	ReminderUpdate   *ReminderUpdate `json:"reminder_update,omitempty"`
 	ActorID          string          `json:"actor_id,omitempty"`
@@ -426,18 +551,19 @@ type PendingAction struct {
 
 // PendingJob holds fields for creating a new cron job via pending.
 type PendingJob struct {
-	Name          string `json:"name"`
-	Schedule      string `json:"schedule"`
-	ScheduleHuman string `json:"schedule_human,omitempty"`
-	Prompt        string `json:"prompt"`
-	ChannelID     string `json:"channel_id"`
-	GuildID       string `json:"guild_id"`
-	CreatedBy     string `json:"created_by,omitempty"`
-	CreatedByID   string `json:"created_by_id,omitempty"`
-	NextRun       string `json:"next_run,omitempty"`
-	MentionID     string `json:"mention_id,omitempty"`
-	OneShot       bool   `json:"one_shot,omitempty"`
-	UseAgent      bool   `json:"use_agent,omitempty"`
+	Name            string `json:"name"`
+	Schedule        string `json:"schedule"`
+	ScheduleHuman   string `json:"schedule_human,omitempty"`
+	Prompt          string `json:"prompt"`
+	OwnerChannelID  string `json:"owner_channel_id,omitempty"`
+	TargetChannelID string `json:"channel_id"`
+	GuildID         string `json:"guild_id"`
+	CreatedBy       string `json:"created_by,omitempty"`
+	CreatedByID     string `json:"created_by_id,omitempty"`
+	NextRun         string `json:"next_run,omitempty"`
+	MentionID       string `json:"mention_id,omitempty"`
+	OneShot         bool   `json:"one_shot,omitempty"`
+	UseAgent        bool   `json:"use_agent,omitempty"`
 }
 
 // DiscardPendingByChannel removes control-plane actions that could create or
@@ -475,11 +601,14 @@ func (s *CronStore) discardPendingByChannelLocked(channelID string) (int, error)
 		if err := json.Unmarshal(data, &action); err != nil {
 			continue
 		}
-		targetID := strings.TrimSpace(action.ChannelID)
-		if action.Job != nil && strings.TrimSpace(action.Job.ChannelID) != "" {
-			targetID = strings.TrimSpace(action.Job.ChannelID)
+		matches := false
+		for _, targetID := range pendingActionTargetIDs(action) {
+			if targetID == channelID {
+				matches = true
+				break
+			}
 		}
-		if targetID != channelID {
+		if !matches {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -516,11 +645,7 @@ func (s *CronStore) PendingTargetIDs() ([]string, error) {
 		if err := json.Unmarshal(data, &action); err != nil {
 			continue
 		}
-		targetID := strings.TrimSpace(action.ChannelID)
-		if action.Job != nil && strings.TrimSpace(action.Job.ChannelID) != "" {
-			targetID = strings.TrimSpace(action.Job.ChannelID)
-		}
-		if targetID != "" {
+		for _, targetID := range pendingActionTargetIDs(action) {
 			seen[targetID] = struct{}{}
 		}
 	}
@@ -529,6 +654,40 @@ func (s *CronStore) PendingTargetIDs() ([]string, error) {
 		out = append(out, targetID)
 	}
 	return out, nil
+}
+
+func pendingActionTargetIDs(action PendingAction) []string {
+	seen := make(map[string]struct{}, 3)
+	add := func(value string) {
+		if value = strings.TrimSpace(value); value != "" {
+			seen[value] = struct{}{}
+		}
+	}
+	add(action.ContextChannelID)
+	if action.Job != nil {
+		normalizePendingJob(action.Job)
+		add(action.Job.OwnerChannelID)
+		add(action.Job.TargetChannelID)
+	}
+	out := make([]string, 0, len(seen))
+	for targetID := range seen {
+		out = append(out, targetID)
+	}
+	return out
+}
+
+func normalizePendingJob(job *PendingJob) {
+	if job == nil {
+		return
+	}
+	job.OwnerChannelID = strings.TrimSpace(job.OwnerChannelID)
+	job.TargetChannelID = strings.TrimSpace(job.TargetChannelID)
+	if job.TargetChannelID == "" {
+		job.TargetChannelID = job.OwnerChannelID
+	}
+	if job.OwnerChannelID == "" {
+		job.OwnerChannelID = job.TargetChannelID
+	}
 }
 
 // IngestPending scans the pending directory, processes actions, and removes files.
@@ -568,11 +727,11 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			action.Job.Name = strings.TrimSpace(action.Job.Name)
 			action.Job.Schedule = strings.TrimSpace(action.Job.Schedule)
 			action.Job.Prompt = strings.TrimSpace(action.Job.Prompt)
-			action.Job.ChannelID = strings.TrimSpace(action.Job.ChannelID)
+			normalizePendingJob(action.Job)
 			action.Job.GuildID = strings.TrimSpace(action.Job.GuildID)
 			action.Job.CreatedBy = strings.TrimSpace(action.Job.CreatedBy)
 			action.Job.CreatedByID = strings.TrimSpace(action.Job.CreatedByID)
-			if action.Job.Name == "" || action.Job.Schedule == "" || action.Job.Prompt == "" || action.Job.ChannelID == "" || action.Job.GuildID == "" {
+			if action.Job.Name == "" || action.Job.Schedule == "" || action.Job.Prompt == "" || action.Job.OwnerChannelID == "" || action.Job.TargetChannelID == "" || action.Job.GuildID == "" {
 				log.Printf("[cron-ingest] %s: create action missing required fields", entry.Name())
 				os.Remove(path)
 				continue
@@ -584,16 +743,17 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				continue
 			}
 			job := &CronJob{
-				Name:          action.Job.Name,
-				ChannelID:     action.Job.ChannelID,
-				GuildID:       action.Job.GuildID,
-				Schedule:      cronExpr,
-				ScheduleHuman: cronExpr,
-				Prompt:        action.Job.Prompt,
-				HistoryLimit:  10,
-				Enabled:       true,
-				CreatedBy:     action.Job.CreatedBy,
-				CreatedByID:   action.Job.CreatedByID,
+				Name:            action.Job.Name,
+				OwnerChannelID:  action.Job.OwnerChannelID,
+				TargetChannelID: action.Job.TargetChannelID,
+				GuildID:         action.Job.GuildID,
+				Schedule:        cronExpr,
+				ScheduleHuman:   cronExpr,
+				Prompt:          action.Job.Prompt,
+				HistoryLimit:    10,
+				Enabled:         true,
+				CreatedBy:       action.Job.CreatedBy,
+				CreatedByID:     action.Job.CreatedByID,
 			}
 			if err := s.Add(job); err != nil {
 				log.Printf("[cron-ingest] add job: %v", err)
@@ -610,13 +770,13 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			action.Job.Name = strings.TrimSpace(action.Job.Name)
 			action.Job.ScheduleHuman = strings.TrimSpace(action.Job.ScheduleHuman)
 			action.Job.Prompt = strings.TrimSpace(action.Job.Prompt)
-			action.Job.ChannelID = strings.TrimSpace(action.Job.ChannelID)
+			normalizePendingJob(action.Job)
 			action.Job.GuildID = strings.TrimSpace(action.Job.GuildID)
 			action.Job.CreatedBy = strings.TrimSpace(action.Job.CreatedBy)
 			action.Job.CreatedByID = strings.TrimSpace(action.Job.CreatedByID)
 			action.Job.NextRun = strings.TrimSpace(action.Job.NextRun)
 			action.Job.MentionID = strings.TrimSpace(action.Job.MentionID)
-			if action.Job.Name == "" || action.Job.Prompt == "" || action.Job.ChannelID == "" || action.Job.GuildID == "" || action.Job.NextRun == "" {
+			if action.Job.Name == "" || action.Job.Prompt == "" || action.Job.OwnerChannelID == "" || action.Job.TargetChannelID == "" || action.Job.GuildID == "" || action.Job.NextRun == "" {
 				log.Printf("[cron-ingest] %s: create_reminder action missing required fields", entry.Name())
 				os.Remove(path)
 				continue
@@ -627,19 +787,20 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				continue
 			}
 			job := &CronJob{
-				Name:          action.Job.Name,
-				ChannelID:     action.Job.ChannelID,
-				GuildID:       action.Job.GuildID,
-				ScheduleHuman: action.Job.ScheduleHuman,
-				Prompt:        action.Job.Prompt,
-				HistoryLimit:  0,
-				Enabled:       true,
-				OneShot:       true,
-				UseAgent:      action.Job.UseAgent,
-				MentionID:     action.Job.MentionID,
-				CreatedBy:     action.Job.CreatedBy,
-				CreatedByID:   action.Job.CreatedByID,
-				NextRun:       action.Job.NextRun,
+				Name:            action.Job.Name,
+				OwnerChannelID:  action.Job.OwnerChannelID,
+				TargetChannelID: action.Job.TargetChannelID,
+				GuildID:         action.Job.GuildID,
+				ScheduleHuman:   action.Job.ScheduleHuman,
+				Prompt:          action.Job.Prompt,
+				HistoryLimit:    0,
+				Enabled:         true,
+				OneShot:         true,
+				UseAgent:        action.Job.UseAgent,
+				MentionID:       action.Job.MentionID,
+				CreatedBy:       action.Job.CreatedBy,
+				CreatedByID:     action.Job.CreatedByID,
+				NextRun:         action.Job.NextRun,
 			}
 			if err := s.Add(job); err != nil {
 				log.Printf("[cron-ingest] add reminder: %v", err)
@@ -649,8 +810,8 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			log.Printf("[cron-ingest] created reminder %s (%s)", job.ID, job.Name)
 		case "delete":
 			action.JobID = strings.TrimSpace(action.JobID)
-			action.ChannelID = strings.TrimSpace(action.ChannelID)
-			if action.JobID == "" || action.ChannelID == "" {
+			action.ContextChannelID = strings.TrimSpace(action.ContextChannelID)
+			if action.JobID == "" || action.ContextChannelID == "" {
 				log.Printf("[cron-ingest] %s: delete action missing job_id or channel_id", entry.Name())
 				os.Remove(path)
 				continue
@@ -662,8 +823,8 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				os.Remove(path)
 				continue
 			}
-			if existing.ChannelID != action.ChannelID {
-				log.Printf("[cron-ingest] %s: delete blocked — job %s belongs to channel %s, not %s", entry.Name(), action.JobID, existing.ChannelID, action.ChannelID)
+			if existing.OwnerChannelID != action.ContextChannelID && existing.TargetChannelID != action.ContextChannelID {
+				log.Printf("[cron-ingest] %s: delete blocked — job %s is outside the request context", entry.Name(), action.JobID)
 				os.Remove(path)
 				continue
 			}
@@ -674,8 +835,8 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			}
 		case "update":
 			action.JobID = strings.TrimSpace(action.JobID)
-			action.ChannelID = strings.TrimSpace(action.ChannelID)
-			if action.JobID == "" || action.ChannelID == "" || action.Update == nil {
+			action.ContextChannelID = strings.TrimSpace(action.ContextChannelID)
+			if action.JobID == "" || action.ContextChannelID == "" || action.Update == nil {
 				log.Printf("[cron-ingest] %s: update action missing job_id, channel_id, or update", entry.Name())
 				os.Remove(path)
 				continue
@@ -686,8 +847,8 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				os.Remove(path)
 				continue
 			}
-			if existing.ChannelID != action.ChannelID {
-				log.Printf("[cron-ingest] %s: update blocked — job %s belongs to channel %s, not %s", entry.Name(), action.JobID, existing.ChannelID, action.ChannelID)
+			if existing.OwnerChannelID != action.ContextChannelID {
+				log.Printf("[cron-ingest] %s: update blocked — job %s belongs to a different owner channel", entry.Name(), action.JobID)
 				os.Remove(path)
 				continue
 			}
@@ -707,9 +868,9 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			log.Printf("[cron-ingest] updated job %s", existing.ID)
 		case "update_reminder":
 			action.JobID = strings.TrimSpace(action.JobID)
-			action.ChannelID = strings.TrimSpace(action.ChannelID)
+			action.ContextChannelID = strings.TrimSpace(action.ContextChannelID)
 			action.ActorID = strings.TrimSpace(action.ActorID)
-			if action.JobID == "" || action.ChannelID == "" || action.ActorID == "" || action.ReminderUpdate == nil {
+			if action.JobID == "" || action.ContextChannelID == "" || action.ActorID == "" || action.ReminderUpdate == nil {
 				log.Printf("[cron-ingest] %s: update_reminder action missing job_id, channel_id, actor_id, or reminder_update", entry.Name())
 				os.Remove(path)
 				continue
@@ -721,7 +882,7 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 			}
 			_, err := updateReminder(ReminderUpdateRequest{
 				JobID:            action.JobID,
-				ChannelID:        action.ChannelID,
+				ContextChannelID: action.ContextChannelID,
 				ActorID:          action.ActorID,
 				CanManageChannel: action.CanManageChannel,
 				Update:           *action.ReminderUpdate,

@@ -336,6 +336,13 @@ func (b *Bot) Start() error {
 		b.manager.SetBotID(r.User.ID)
 		for _, guildID := range b.peerDiscoveryGuildIDs(r) {
 			b.syncGuildChannelMetadata(ds, guildID)
+			if b.cronStore != nil {
+				if err := b.cronStore.ReconcileOwnerChannels(func(targetID string) string {
+					return resolveThreadParent(ds, targetID)
+				}); err != nil {
+					log.Printf("[cron] reconcile legacy reminder owners: %v", err)
+				}
+			}
 			b.reconcileDynamicDiscordTargets(ds, guildID)
 		}
 		b.discoverBotPeers(ds, r)

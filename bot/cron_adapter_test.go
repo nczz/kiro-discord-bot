@@ -29,11 +29,12 @@ func TestCronAdapterRecordAgentResponseDistinguishesUnsentFailure(t *testing.T) 
 	adapter := &cronAdapter{botNotifier{bot: &Bot{auditRecorder: recorder}}}
 
 	adapter.RecordAgentResponse(&acp.Agent{}, &heartbeat.CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		GuildID:   "guild-1",
-		ChannelID: "channel-1",
-		CreatedBy: "alice",
+		ID:              "job-1",
+		Name:            "Daily",
+		GuildID:         "guild-1",
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "channel-1",
+		CreatedBy:       "alice",
 	}, "", "error", "create thread: missing access", false)
 	recorder.Close()
 
@@ -68,11 +69,12 @@ func TestCronAdapterRecordAgentResponseStoresSentResponse(t *testing.T) {
 	adapter := &cronAdapter{botNotifier{bot: &Bot{auditRecorder: recorder}}}
 
 	adapter.RecordAgentResponse(&acp.Agent{}, &heartbeat.CronJob{
-		ID:        "job-1",
-		Name:      "Daily",
-		GuildID:   "guild-1",
-		ChannelID: "channel-1",
-		CreatedBy: "alice",
+		ID:              "job-1",
+		Name:            "Daily",
+		GuildID:         "guild-1",
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "channel-1",
+		CreatedBy:       "alice",
 	}, "thread-1", "ok", "done", true)
 	recorder.Close()
 
@@ -110,14 +112,15 @@ func TestCronAdapterRecordToolAuditUsesJobContext(t *testing.T) {
 	adapter := &cronAdapter{botNotifier{bot: &Bot{guildID: "guild-1", auditRecorder: recorder}}}
 
 	adapter.recordCronToolAuditEvent(&acp.Agent{}, &heartbeat.CronJob{
-		ID:          "job-1",
-		Name:        "Daily report",
-		GuildID:     "guild-1",
-		ChannelID:   "channel-1",
-		CreatedBy:   "alice",
-		CreatedByID: "user-1",
-		Model:       "model-1",
-		OneShot:     true,
+		ID:              "job-1",
+		Name:            "Daily report",
+		GuildID:         "guild-1",
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "channel-1",
+		CreatedBy:       "alice",
+		CreatedByID:     "user-1",
+		Model:           "model-1",
+		OneShot:         true,
 	}, "thread-1", "agent_tool_result", acp.ToolCallEvent{
 		Kind:       "execute",
 		Title:      "Run report",
@@ -199,8 +202,9 @@ func TestCronAdapterPrepareCronThreadAddsCreatorOnlyForNewThread(t *testing.T) {
 	adapter := &cronAdapter{botNotifier{bot: &Bot{discord: ds, manager: manager}}}
 
 	threadID, created, err := adapter.prepareCronThread(ds, &heartbeat.CronJob{
-		ChannelID:   "channel-1",
-		CreatedByID: "user-1",
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "channel-1",
+		CreatedByID:     "user-1",
 	}, "Daily report")
 	if err != nil {
 		t.Fatalf("prepareCronThread: %v", err)
@@ -232,9 +236,10 @@ func TestCronAdapterPrepareCronThreadDoesNotReaddCreatorForExistingThread(t *tes
 	adapter := &cronAdapter{botNotifier{bot: &Bot{discord: ds, manager: manager}}}
 
 	threadID, created, err := adapter.prepareCronThread(ds, &heartbeat.CronJob{
-		ChannelID:   "channel-1",
-		ThreadID:    "thread-1",
-		CreatedByID: "user-1",
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "channel-1",
+		ThreadID:        "thread-1",
+		CreatedByID:     "user-1",
 	}, "Daily report")
 	if err != nil {
 		t.Fatalf("prepareCronThread: %v", err)
@@ -336,7 +341,7 @@ func TestOneShotReminderEditOpensReminderModal(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &heartbeat.CronJob{
-		ID: "reminder-edit", Name: "Drink", ChannelID: "channel-1", GuildID: "guild-1",
+		ID: "reminder-edit", Name: "Drink", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1",
 		Prompt: "drink water", Enabled: true, OneShot: true, CreatedByID: "viewer",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339), ScheduleHuman: "+1h",
 	}
@@ -370,7 +375,7 @@ func TestReminderEditSubmitUsesSharedUpdateService(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &heartbeat.CronJob{
-		ID: "reminder-edit", Name: "Old", ChannelID: "channel-1", GuildID: "guild-1",
+		ID: "reminder-edit", Name: "Old", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1",
 		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "viewer",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339), ScheduleHuman: "+1h",
 	}
@@ -417,7 +422,7 @@ func TestOneShotReminderPauseUsesAuthenticatedUpdateService(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &heartbeat.CronJob{
-		ID: "reminder-pause", Name: "Drink", ChannelID: "channel-1", GuildID: "guild-1",
+		ID: "reminder-pause", Name: "Drink", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1",
 		Prompt: "drink water", Enabled: true, OneShot: true, CreatedByID: "viewer",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
@@ -452,8 +457,8 @@ func TestCronComponentUpdatesSuppressMentionsAndRedactNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, job := range []*heartbeat.CronJob{
-		{ID: "job-pause", Name: "API_TOKEN=cron-secret-value <@123> @everyone", ChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 8 * * *", Prompt: "API_TOKEN=cron-secret-value prompt", Enabled: true},
-		{ID: "job-delete", Name: "API_TOKEN=cron-secret-value <@123> @everyone", ChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 8 * * *", Prompt: "API_TOKEN=cron-secret-value prompt", Enabled: true},
+		{ID: "job-pause", Name: "API_TOKEN=cron-secret-value <@123> @everyone", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 8 * * *", Prompt: "API_TOKEN=cron-secret-value prompt", Enabled: true},
+		{ID: "job-delete", Name: "API_TOKEN=cron-secret-value <@123> @everyone", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1", Schedule: "0 8 * * *", Prompt: "API_TOKEN=cron-secret-value prompt", Enabled: true},
 	} {
 		if err := store.Add(job); err != nil {
 			t.Fatalf("Add cron %s: %v", job.ID, err)

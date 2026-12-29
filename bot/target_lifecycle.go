@@ -68,7 +68,8 @@ func (b *Bot) dynamicDiscordTargetIDs(ctx context.Context, guildID string) []str
 	if b.cronStore != nil {
 		for _, job := range b.cronStore.All() {
 			if (job.Enabled || job.RunOnce) && (job.GuildID == "" || job.GuildID == guildID) {
-				add(job.ChannelID)
+				add(job.OwnerChannelID)
+				add(job.TargetChannelID)
 			}
 		}
 		if pendingTargets, err := b.cronStore.PendingTargetIDs(); err != nil {

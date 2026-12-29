@@ -1998,7 +1998,7 @@ func TestCronRunAutocompleteRequiresManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Add(&heartbeat.CronJob{ID: "cron-1", Name: "secret cron", ChannelID: "channel-1", Schedule: "*/5 * * * *", Prompt: "check private path", Enabled: true}); err != nil {
+	if err := store.Add(&heartbeat.CronJob{ID: "cron-1", Name: "secret cron", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "*/5 * * * *", Prompt: "check private path", Enabled: true}); err != nil {
 		t.Fatalf("add cron: %v", err)
 	}
 	rt := &recordingDiscordTransport{}

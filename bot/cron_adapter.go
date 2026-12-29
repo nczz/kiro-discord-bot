@@ -65,7 +65,7 @@ func (a *cronAdapter) RecordAgentUsage(agent *acp.Agent, job *heartbeat.CronJob,
 	}
 	if err := a.bot.manager.RecordUsage(channel.UsageRecord{
 		GuildID:       job.GuildID,
-		ChannelID:     job.ChannelID,
+		ChannelID:     job.OwnerChannelID,
 		ThreadID:      threadID,
 		UserID:        userID,
 		Username:      job.CreatedBy,
@@ -101,7 +101,7 @@ func (a *cronAdapter) RecordAgentResponse(agent *acp.Agent, job *heartbeat.CronJ
 	}
 	targetID := threadID
 	if targetID == "" {
-		targetID = job.ChannelID
+		targetID = job.TargetChannelID
 	}
 	metadata := channel.MetricsMetadata(metrics)
 	metadata["content_len"] = len(content)
@@ -119,10 +119,10 @@ func (a *cronAdapter) RecordAgentResponse(agent *acp.Agent, job *heartbeat.CronJ
 	a.bot.recordBotAuditEvent(audit.BotEvent{
 		Type:            eventType,
 		GuildID:         job.GuildID,
-		ChannelID:       job.ChannelID,
+		ChannelID:       job.OwnerChannelID,
 		TargetID:        targetID,
 		ThreadID:        threadID,
-		ParentChannelID: job.ChannelID,
+		ParentChannelID: job.OwnerChannelID,
 		JobID:           job.ID,
 		UserID:          userID,
 		Username:        job.CreatedBy,
@@ -135,8 +135,11 @@ func (a *cronAdapter) RecordAgentResponse(agent *acp.Agent, job *heartbeat.CronJ
 }
 
 func (a *cronAdapter) prepareCronThread(ds *discordgo.Session, job *heartbeat.CronJob, threadName string) (string, bool, error) {
+	if job.TargetChannelID != job.OwnerChannelID {
+		return job.TargetChannelID, false, nil
+	}
 	return a.bot.prepareScheduledThread(ds, scheduledThreadRequest{
-		ParentChannelID:  job.ChannelID,
+		ParentChannelID:  job.OwnerChannelID,
 		ExistingThreadID: job.ThreadID,
 		CreatedByID:      job.CreatedByID,
 		ThreadName:       threadName,
@@ -146,10 +149,10 @@ func (a *cronAdapter) prepareCronThread(ds *discordgo.Session, job *heartbeat.Cr
 
 func (a *cronAdapter) AskAgentInThread(ctx context.Context, agent *acp.Agent, job *heartbeat.CronJob, threadName, prompt string) (string, string, bool, error) {
 	ds := a.bot.discord
-	channelID := job.ChannelID
+	channelID := job.OwnerChannelID
 	mentionID := job.MentionID
 	loc := a.bot.cronLocationOrLocal()
-	threadID, _, err := a.prepareCronThread(ds, job, threadName)
+	threadID, created, err := a.prepareCronThread(ds, job, threadName)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -163,14 +166,16 @@ func (a *cronAdapter) AskAgentInThread(ctx context.Context, agent *acp.Agent, jo
 	}
 	defer a.bot.manager.ClearBotToolsTargetState(targetStateKey)
 
-	// Update thread title with execution start timestamp
-	execTS := time.Now().In(loc).Format("01/02 15:04")
-	ds.ChannelEditComplex(threadID, &discordgo.ChannelEdit{
-		Name: truncateDiscordThreadName(threadName + " · " + execTS),
-	})
+	if created {
+		// Update scheduler-created thread title with execution start timestamp.
+		execTS := time.Now().In(loc).Format("01/02 15:04")
+		ds.ChannelEditComplex(threadID, &discordgo.ChannelEdit{
+			Name: truncateDiscordThreadName(threadName + " · " + execTS),
+		})
 
-	// Notify channel with thread link
-	a.Notify(channelID, L.Getf("cron.exec.running_link", threadName, threadID))
+		// Notify the owner channel with the scheduler-created thread link.
+		a.Notify(channelID, L.Getf("cron.exec.running_link", threadName, threadID))
+	}
 
 	// Post initial status — save message ID for progress updates
 	statusMsg, _ := channel.SendProcessMessage(ds, threadID, "🔄 "+L.Get("worker.processing"))
@@ -350,7 +355,7 @@ func (a *cronAdapter) recordCronToolAuditEvent(agent *acp.Agent, job *heartbeat.
 	}
 	targetID := threadID
 	if targetID == "" {
-		targetID = job.ChannelID
+		targetID = job.TargetChannelID
 	}
 	model := job.Model
 	if model == "" && agent != nil {
@@ -359,10 +364,10 @@ func (a *cronAdapter) recordCronToolAuditEvent(agent *acp.Agent, job *heartbeat.
 	a.bot.recordBotAuditEvent(audit.BotEvent{
 		Type:            eventType,
 		GuildID:         job.GuildID,
-		ChannelID:       job.ChannelID,
+		ChannelID:       job.OwnerChannelID,
 		TargetID:        targetID,
 		ThreadID:        threadID,
-		ParentChannelID: job.ChannelID,
+		ParentChannelID: job.OwnerChannelID,
 		JobID:           job.ID,
 		UserID:          userID,
 		Username:        job.CreatedBy,

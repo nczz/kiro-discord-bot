@@ -15,7 +15,7 @@ func (b *Bot) cmdWebShareCronList(ctx cmdCtx) {
 		ctx.reply(L.Get("cron.list.empty"))
 		return
 	}
-	jobs := b.cronStore.ListByChannel(ctx.channelID)
+	jobs := b.cronStore.ListForTarget(ctx.channelID, ctx.targetID)
 	if len(jobs) == 0 {
 		ctx.reply(L.Get("cron.list.empty"))
 		return
@@ -49,7 +49,7 @@ func (b *Bot) cmdWebShareCronRun(ctx cmdCtx) {
 		ctx.reply(L.Getf("setup.required.command", "/cron-run"))
 		return
 	}
-	job, ok := b.cronStore.FindByName(ctx.channelID, name)
+	job, ok := b.cronStore.FindByOwnerAndName(ctx.channelID, name)
 	if !ok {
 		ctx.reply(L.Getf("cron.not_found", name))
 		return
@@ -96,7 +96,7 @@ func (b *Bot) cmdWebShareRemind(ctx cmdCtx) {
 		ctx.reply(L.Get("error.parse_time_or_empty"))
 		return
 	}
-	job := &heartbeat.CronJob{Name: L.Getf("remind.name_prefix", truncate(prompt, 30)), ChannelID: ctx.channelID, GuildID: ctx.guildID, Prompt: prompt, OneShot: true, UseAgent: useAgent, MentionID: ctx.userID, Enabled: true, CreatedBy: ctx.username, CreatedByID: ctx.userID, NextRun: target.Format(time.RFC3339), ScheduleHuman: timeStr}
+	job := &heartbeat.CronJob{Name: L.Getf("remind.name_prefix", truncate(prompt, 30)), OwnerChannelID: ctx.channelID, TargetChannelID: ctx.targetID, GuildID: ctx.guildID, Prompt: prompt, OneShot: true, UseAgent: useAgent, MentionID: ctx.userID, Enabled: true, CreatedBy: ctx.username, CreatedByID: ctx.userID, NextRun: target.Format(time.RFC3339), ScheduleHuman: timeStr}
 	if err := b.cronStore.Add(job); err != nil {
 		ctx.reply(L.Getf("error.save_failed", err.Error()))
 		return

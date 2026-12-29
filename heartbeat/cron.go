@@ -142,8 +142,8 @@ func (c *CronTask) DisableTarget(channelID string) (int, error) {
 	}
 	c.mutationMu.Lock()
 	defer c.mutationMu.Unlock()
-	disabled, pending, err := c.store.DeactivateChannel(channelID)
-	jobs := c.store.ListByChannel(channelID)
+	jobs := c.store.ListAffectedByTarget(channelID)
+	disabled, pending, err := c.store.DeactivateTarget(channelID)
 	for _, job := range jobs {
 		if cancel, ok := c.cancels.Load(job.ID); ok {
 			cancel.(context.CancelFunc)()
@@ -200,6 +200,7 @@ func (c *CronTask) computeNext(schedule string, afterStr string) (time.Time, err
 
 func (c *CronTask) execute(job *CronJob, now time.Time) {
 	defer c.running.Delete(job.ID)
+	normalizeCronJob(job, nil)
 	c.mutationMu.Lock()
 	if current, ok := c.store.Get(job.ID); ok {
 		if !current.Enabled && !current.RunOnce {
@@ -215,7 +216,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 		cancelRun()
 		c.cancels.Delete(job.ID)
 	}()
-	if !c.deps.TargetAvailable(job.ChannelID) {
+	if !c.deps.TargetAvailable(job.TargetChannelID) {
 		return
 	}
 
@@ -228,7 +229,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 		if job.MentionID != "" {
 			mention = fmt.Sprintf("<@%s> ", job.MentionID)
 		}
-		c.deps.NotifyMention(job.ChannelID, fmt.Sprintf("🔔 %s%s", mention, job.Prompt), job.MentionID)
+		c.deps.NotifyMention(job.TargetChannelID, fmt.Sprintf("🔔 %s%s", mention, job.Prompt), job.MentionID)
 		c.finishJob(job, now)
 		return
 	}
@@ -242,10 +243,10 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	}
 	log.Printf("[cron] executing job %s (%s)", job.ID, job.Name)
 
-	if !c.deps.ChannelInitialized(job.ChannelID) {
+	if !c.deps.ChannelInitialized(job.OwnerChannelID) {
 		msg := L.Getf("setup.required.command", "cron")
-		log.Printf("[cron] blocked job %s (%s): channel %s is not initialized", job.ID, job.Name, job.ChannelID)
-		c.deps.Notify(job.ChannelID, msg)
+		log.Printf("[cron] blocked job %s (%s): owner channel %s is not initialized", job.ID, job.Name, job.OwnerChannelID)
+		c.deps.Notify(job.TargetChannelID, msg)
 		if !job.OneShot {
 			c.saveHistory(job.ID, CronHistory{
 				Timestamp: now.Format(time.RFC3339), Prompt: job.Prompt, Response: msg, Status: "error",
@@ -279,7 +280,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	}
 	if msg, rejected := c.deps.UsageLimitRejection(guildID, userID); rejected {
 		log.Printf("[cron] blocked job %s (%s): usage limit exceeded for user %s", job.ID, job.Name, userID)
-		c.deps.Notify(job.ChannelID, L.Getf("cron.exec.failed", label, job.Name, msg))
+		c.deps.Notify(job.TargetChannelID, L.Getf("cron.exec.failed", label, job.Name, msg))
 		c.saveHistory(job.ID, CronHistory{
 			Timestamp: now.Format(time.RFC3339), Prompt: job.Prompt, Response: msg, Status: "error",
 			DurationSec: int(time.Since(start).Seconds()),
@@ -290,11 +291,11 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 
 	// Start temp agent with the current channel CWD. CronJob.CWD is kept only for
 	// backward-compatible JSON loading and is intentionally ignored.
-	cwd := c.deps.ChannelCWD(job.ChannelID)
-	agent, err := c.deps.StartTempAgent(agentName, cwd, job.Model, job.ChannelID)
+	cwd := c.deps.ChannelCWD(job.OwnerChannelID)
+	agent, err := c.deps.StartTempAgent(agentName, cwd, job.Model, job.OwnerChannelID)
 	if err != nil {
 		log.Printf("[cron] start agent for %s failed: %v", job.ID, err)
-		c.deps.Notify(job.ChannelID, L.Getf("cron.exec.start_failed", label, job.Name, err.Error()))
+		c.deps.Notify(job.TargetChannelID, L.Getf("cron.exec.start_failed", label, job.Name, err.Error()))
 		c.saveHistory(job.ID, CronHistory{
 			Timestamp: now.Format(time.RFC3339), Prompt: job.Prompt, Response: err.Error(), Status: "error",
 			DurationSec: int(time.Since(start).Seconds()),
@@ -325,7 +326,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	if err != nil {
 		response = c.userFacingError(err)
 		status = "error"
-		c.deps.Notify(job.ChannelID, L.Getf("cron.exec.failed", label, job.Name, response))
+		c.deps.Notify(job.TargetChannelID, L.Getf("cron.exec.failed", label, job.Name, response))
 	}
 	c.deps.RecordAgentUsage(agent, job, usedThreadID, status)
 	c.deps.RecordAgentResponse(agent, job, usedThreadID, status, response, responseSent)
@@ -353,8 +354,12 @@ func (c *CronTask) timeoutMinutes() int {
 
 func (c *CronTask) buildPrompt(job *CronJob, history []CronHistory) string {
 	var sb strings.Builder
-	// Inject Discord context for MCP tools
-	sb.WriteString(fmt.Sprintf("[Discord context] channel_id=%s guild_id=%s\n\n", job.ChannelID, job.GuildID))
+	// Inject owner and delivery context for MCP tools.
+	if job.TargetChannelID != job.OwnerChannelID {
+		sb.WriteString(fmt.Sprintf("[Discord context] channel_id=%s thread_id=%s guild_id=%s\n\n", job.OwnerChannelID, job.TargetChannelID, job.GuildID))
+	} else {
+		sb.WriteString(fmt.Sprintf("[Discord context] channel_id=%s guild_id=%s\n\n", job.OwnerChannelID, job.GuildID))
+	}
 
 	if job.OneShot {
 		sb.WriteString(L.Get("cron.prompt.reminder_header"))

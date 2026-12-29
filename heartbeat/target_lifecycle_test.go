@@ -15,7 +15,7 @@ func TestCronDisableTargetCancelsRunningAndCannotBeOverwrittenByStaleFinish(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &CronJob{ID: "cron-1", Name: "Daily", ChannelID: "deleted-target", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "Run", Enabled: true}
+	job := &CronJob{ID: "cron-1", Name: "Daily", OwnerChannelID: "deleted-target", TargetChannelID: "deleted-target", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "Run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}
@@ -23,13 +23,13 @@ func TestCronDisableTargetCancelsRunningAndCannotBeOverwrittenByStaleFinish(t *t
 	if err := os.MkdirAll(pendingDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	writePendingAction(t, filepath.Join(pendingDir, "create.json"), PendingAction{Action: "create", Job: &PendingJob{Name: "Replacement", ChannelID: job.ChannelID, GuildID: job.GuildID, Schedule: job.Schedule, Prompt: job.Prompt}})
+	writePendingAction(t, filepath.Join(pendingDir, "create.json"), PendingAction{Action: "create", Job: &PendingJob{Name: "Replacement", OwnerChannelID: job.OwnerChannelID, TargetChannelID: job.TargetChannelID, GuildID: job.GuildID, Schedule: job.Schedule, Prompt: job.Prompt}})
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	task.cancels.Store(job.ID, cancel)
 
-	count, err := task.DisableTarget(job.ChannelID)
+	count, err := task.DisableTarget(job.TargetChannelID)
 	if err != nil || count != 2 {
 		t.Fatalf("DisableTarget count/error = %d/%v, want 2/nil", count, err)
 	}
@@ -93,7 +93,7 @@ func TestCronUnavailableTargetStopsBeforeAgentAllocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := &CronJob{ID: "cron-1", Name: "Daily", ChannelID: "missing", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
+	job := &CronJob{ID: "cron-1", Name: "Daily", OwnerChannelID: "missing", TargetChannelID: "missing", GuildID: "guild-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true}
 	if err := store.Add(job); err != nil {
 		t.Fatal(err)
 	}

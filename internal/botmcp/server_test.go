@@ -1804,11 +1804,11 @@ func TestWritePendingRejectsInvalidActions(t *testing.T) {
 	if err := writePending(dir, pendingAction{
 		Action: "create",
 		Job: &pendingJob{
-			Name:      "bad",
-			Schedule:  "not cron",
-			Prompt:    "run",
-			ChannelID: "ch-1",
-			GuildID:   "guild-1",
+			Name:            "bad",
+			Schedule:        "not cron",
+			Prompt:          "run",
+			TargetChannelID: "ch-1",
+			GuildID:         "guild-1",
 		},
 	}); err == nil {
 		t.Fatal("writePending accepted invalid cron schedule")
@@ -1819,11 +1819,11 @@ func TestWritePendingRejectsInvalidActions(t *testing.T) {
 	if err := writePending(dir, pendingAction{
 		Action: "create_reminder",
 		Job: &pendingJob{
-			Name:      "bad reminder",
-			Prompt:    "drink water",
-			ChannelID: "ch-1",
-			GuildID:   "guild-1",
-			NextRun:   "not-rfc3339",
+			Name:            "bad reminder",
+			Prompt:          "drink water",
+			TargetChannelID: "ch-1",
+			GuildID:         "guild-1",
+			NextRun:         "not-rfc3339",
 		},
 	}); err == nil {
 		t.Fatal("writePending accepted invalid reminder next_run")
@@ -1837,12 +1837,12 @@ func TestWritePendingCreateAndListCron(t *testing.T) {
 	if err := writePending(dir, pendingAction{
 		Action: "create",
 		Job: &pendingJob{
-			Name:      "daily-report",
-			Schedule:  "0 9 * * *",
-			Prompt:    "Generate report",
-			ChannelID: "ch-1",
-			GuildID:   "guild-1",
-			CreatedBy: "testuser",
+			Name:            "daily-report",
+			Schedule:        "0 9 * * *",
+			Prompt:          "Generate report",
+			TargetChannelID: "ch-1",
+			GuildID:         "guild-1",
+			CreatedBy:       "testuser",
 		},
 	}); err != nil {
 		t.Fatalf("writePending: %v", err)
@@ -1860,9 +1860,9 @@ func TestWritePendingCreateAndListCron(t *testing.T) {
 
 	// Write a pending delete action.
 	if err := writePending(dir, pendingAction{
-		Action:    "delete",
-		JobID:     "job-123",
-		ChannelID: "ch-1",
+		Action:           "delete",
+		JobID:            "job-123",
+		ContextChannelID: "ch-1",
 	}); err != nil {
 		t.Fatalf("writePending delete: %v", err)
 	}
@@ -1877,10 +1877,10 @@ func TestWritePendingUpdateCron(t *testing.T) {
 	disabled := false
 	newPrompt := "Run safely"
 	if err := writePending(dir, pendingAction{
-		Action:    "update",
-		JobID:     "job-1",
-		ChannelID: "ch-1",
-		Update:    &heartbeat.CronUpdate{Enabled: &disabled, Prompt: &newPrompt},
+		Action:           "update",
+		JobID:            "job-1",
+		ContextChannelID: "ch-1",
+		Update:           &heartbeat.CronUpdate{Enabled: &disabled, Prompt: &newPrompt},
 	}); err != nil {
 		t.Fatalf("writePending update: %v", err)
 	}
@@ -1901,7 +1901,7 @@ func TestWritePendingUpdateCron(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("decode pending update: %v", err)
 	}
-	if got.Action != "update" || got.JobID != "job-1" || got.ChannelID != "ch-1" || got.Update == nil || got.Update.Enabled == nil || *got.Update.Enabled || got.Update.Prompt == nil || *got.Update.Prompt != newPrompt {
+	if got.Action != "update" || got.JobID != "job-1" || got.ContextChannelID != "ch-1" || got.Update == nil || got.Update.Enabled == nil || *got.Update.Enabled || got.Update.Prompt == nil || *got.Update.Prompt != newPrompt {
 		t.Fatalf("unexpected pending update: %+v", got)
 	}
 }
@@ -1923,12 +1923,13 @@ func TestWritePendingCreateCronNormalizesThreadTargetToBoundChannel(t *testing.T
 	if err := writePending(dir, pendingAction{
 		Action: "create",
 		Job: &pendingJob{
-			Name:        "daily-report",
-			Schedule:    "0 9 * * *",
-			Prompt:      "Generate report",
-			ChannelID:   ownerChannelID,
-			GuildID:     "g1",
-			CreatedByID: "user-1",
+			Name:            "daily-report",
+			Schedule:        "0 9 * * *",
+			Prompt:          "Generate report",
+			OwnerChannelID:  ownerChannelID,
+			TargetChannelID: ownerChannelID,
+			GuildID:         "g1",
+			CreatedByID:     "user-1",
 		},
 	}); err != nil {
 		t.Fatalf("writePending: %v", err)
@@ -1966,15 +1967,16 @@ func TestWritePendingCreateReminderTargetsCurrentThread(t *testing.T) {
 	if err := writePending(dir, pendingAction{
 		Action: "create_reminder",
 		Job: &pendingJob{
-			Name:          "drink-water",
-			ScheduleHuman: "+2m",
-			Prompt:        "drink water",
-			ChannelID:     deliveryChannelID("channel-1"),
-			GuildID:       "g1",
-			CreatedByID:   "user-1",
-			NextRun:       "2026-07-06T14:30:00+08:00",
-			MentionID:     "user-1",
-			OneShot:       true,
+			Name:            "drink-water",
+			ScheduleHuman:   "+2m",
+			Prompt:          "drink water",
+			OwnerChannelID:  "channel-1",
+			TargetChannelID: deliveryChannelID("channel-1"),
+			GuildID:         "g1",
+			CreatedByID:     "user-1",
+			NextRun:         "2026-07-06T14:30:00+08:00",
+			MentionID:       "user-1",
+			OneShot:         true,
 		},
 	}); err != nil {
 		t.Fatalf("writePending reminder: %v", err)
@@ -2027,7 +2029,7 @@ func TestCreateThenUpdateReminderUsesAuthenticatedOwnerEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs := store.All()
-	if len(jobs) != 1 || jobs[0].CreatedByID != "user-1" || jobs[0].CreatedBy != "alice" || jobs[0].ChannelID != "thread-1" {
+	if len(jobs) != 1 || jobs[0].CreatedByID != "user-1" || jobs[0].CreatedBy != "alice" || jobs[0].OwnerChannelID != "channel-1" || jobs[0].TargetChannelID != "thread-1" {
 		t.Fatalf("created reminder did not preserve authenticated owner and target: %+v", jobs)
 	}
 
@@ -2053,7 +2055,7 @@ func TestUpdateReminderToolQueuesAuthenticatedThreadScopedUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &heartbeat.CronJob{
-		ID: "reminder-1", Name: "Drink", ChannelID: "thread-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Drink", OwnerChannelID: "channel-1", TargetChannelID: "thread-1", GuildID: "guild-1",
 		Prompt: "drink water", Enabled: true, OneShot: true, CreatedByID: "user-1",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339), ScheduleHuman: "+1h",
 	}
@@ -2090,7 +2092,7 @@ func TestUpdateReminderToolQueuesAuthenticatedThreadScopedUpdate(t *testing.T) {
 	if err := json.Unmarshal(raw, &action); err != nil {
 		t.Fatal(err)
 	}
-	if action.Action != "update_reminder" || action.JobID != job.ID || action.ChannelID != "thread-1" || action.ActorID != "user-1" || action.ReminderUpdate == nil || action.ReminderUpdate.Prompt == nil || *action.ReminderUpdate.Prompt != "drink more water" {
+	if action.Action != "update_reminder" || action.JobID != job.ID || action.ContextChannelID != "thread-1" || action.ActorID != "user-1" || action.ReminderUpdate == nil || action.ReminderUpdate.Prompt == nil || *action.ReminderUpdate.Prompt != "drink more water" {
 		t.Fatalf("unexpected pending reminder update: %+v", action)
 	}
 
@@ -2126,7 +2128,7 @@ func TestUpdateReminderToolRequiresCreatorOrChannelManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &heartbeat.CronJob{
-		ID: "reminder-1", Name: "Drink", ChannelID: "channel-1", GuildID: "guild-1",
+		ID: "reminder-1", Name: "Drink", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1",
 		Prompt: "drink water", Enabled: true, OneShot: true, CreatedByID: "user-1",
 		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
