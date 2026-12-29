@@ -114,7 +114,7 @@ func (b *Bot) cmdWebShareRemind(ctx cmdCtx) {
 		ctx.reply(L.Getf("error.save_failed", err.Error()))
 		return
 	}
-	ctx.reply(L.Getf("remind.created", target.Format("2006/01/02 15:04"), prompt))
+	ctx.reply(reminderCreatedMessage(target, loc, ctx.targetID, useAgent, prompt))
 }
 
 func (b *Bot) cmdWebShareUsageHistory(ctx cmdCtx) {

@@ -208,7 +208,11 @@ func (c *CronTask) authorizeJobMutationLocked(req JobMutationRequest) (*CronJob,
 	if ownerID == "" || ownerID != strings.TrimSpace(job.OwnerChannelID) {
 		return nil, ErrCronMutationWrongTarget
 	}
-	if job.OneShot && targetID != ownerID && targetID != strings.TrimSpace(job.TargetChannelID) {
+	if job.OneShot {
+		if targetID != ownerID && targetID != strings.TrimSpace(job.TargetChannelID) {
+			return nil, ErrCronMutationWrongTarget
+		}
+	} else if targetID != ownerID {
 		return nil, ErrCronMutationWrongTarget
 	}
 	actorID := strings.TrimSpace(req.ActorID)

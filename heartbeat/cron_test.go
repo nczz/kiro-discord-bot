@@ -228,6 +228,32 @@ func TestCronStoreListForTargetScopesOwnerInventory(t *testing.T) {
 	}
 }
 
+func TestCronStoreListsJobsByNextRunThenName(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []*CronJob{
+		{ID: "no-next", Name: "Later", OwnerChannelID: "channel-1", TargetChannelID: "channel-1"},
+		{ID: "second", Name: "Beta", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", NextRun: "2030-01-02T00:00:00Z"},
+		{ID: "first-b", Name: "Bravo", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", NextRun: "2030-01-01T00:00:00Z"},
+		{ID: "first-a", Name: "Alpha", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", NextRun: "2030-01-01T00:00:00Z"},
+	} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := store.ListForTarget("channel-1", "channel-1")
+	got := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		got = append(got, job.ID)
+	}
+	want := []string{"first-a", "first-b", "second", "no-next"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("sorted job IDs = %v, want %v", got, want)
+	}
+}
+
 func TestCronStoreResolveRecurringByOwnerRejectsAmbiguousNamesAndReminders(t *testing.T) {
 	store, err := NewCronStore(t.TempDir())
 	if err != nil {
@@ -1240,6 +1266,11 @@ func TestCronTaskJobMutationAuthorizationScopes(t *testing.T) {
 		t.Fatalf("ordinary recurring mutation error = %v", err)
 	}
 	creator.CanManageChannel = true
+	creator.ContextTargetID = "thread-1"
+	if _, err := task.SetJobEnabled(creator, false); !errors.Is(err, ErrCronMutationWrongTarget) {
+		t.Fatalf("thread recurring mutation error = %v, want ErrCronMutationWrongTarget", err)
+	}
+	creator.ContextTargetID = "channel-1"
 	if _, err := task.SetJobEnabled(creator, false); err != nil {
 		t.Fatalf("manager paused recurring job: %v", err)
 	}

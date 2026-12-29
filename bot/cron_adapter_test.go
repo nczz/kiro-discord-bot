@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -573,6 +574,230 @@ func TestCronJobsVisibleToActorHidesRecurringAndOtherCreators(t *testing.T) {
 	}
 }
 
+func TestCronListPaginatesStableParentInventoryForGM(t *testing.T) {
+	L.Load("en")
+	store, err := heartbeat.NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 1; index <= 6; index++ {
+		targetID := "channel-1"
+		if index%2 == 0 {
+			targetID = "thread-1"
+		}
+		if err := store.Add(&heartbeat.CronJob{
+			ID: fmt.Sprintf("job-%d", index), Name: fmt.Sprintf("Job %d", index),
+			OwnerChannelID: "channel-1", TargetChannelID: targetID, OneShot: true,
+			Prompt: fmt.Sprintf("prompt %d", index), Enabled: true, CreatedByID: "other",
+			NextRun: fmt.Sprintf("2030-01-%02dT00:00:00Z", index),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{cronStore: store, gmUserIDs: parseDiscordUserIDSet("gm")}
+	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "cron-list-parent", AppID: "app-1", Token: "token-parent",
+		Type: discordgo.InteractionApplicationCommand, GuildID: "guild-1", ChannelID: "channel-1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "gm", Username: "GM"}},
+	}}
+	b.handleCronList(ds, interaction, ctxForAudit("channel-1", "channel-1", false, "guild-1", "gm", "GM"))
+	_, bodies := waitDiscordRequests(t, rt, 2)
+	firstPage := bodies[1]
+	for _, want := range []string{"Job 1", "Job 2", "Job 3", "Job 4", "Page 1/2", "cron_page_1"} {
+		if !strings.Contains(firstPage, want) {
+			t.Fatalf("first cron page missing %q: %s", want, firstPage)
+		}
+	}
+	if strings.Contains(firstPage, "Job 5") || strings.Contains(firstPage, "Job 6") {
+		t.Fatalf("first cron page exceeded page size: %s", firstPage)
+	}
+
+	pageInteraction := cronButtonInteraction("cron_page_1")
+	pageInteraction.Member.User.ID = "gm"
+	b.handleCronButton(ds, pageInteraction)
+	_, bodies = waitDiscordRequests(t, rt, 3)
+	secondPage := bodies[2]
+	for _, want := range []string{"Job 5", "Job 6", "Page 2/2"} {
+		if !strings.Contains(secondPage, want) {
+			t.Fatalf("second cron page missing %q: %s", want, secondPage)
+		}
+	}
+	if strings.Contains(secondPage, "Job 1") {
+		t.Fatalf("second cron page repeated first page: %s", secondPage)
+	}
+}
+
+func TestCronListThreadShowsParentRecurringReadOnlyForGM(t *testing.T) {
+	L.Load("en")
+	jobs := []*heartbeat.CronJob{
+		{ID: "cron", Name: "Parent recurring", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true},
+		{ID: "reminder", Name: "Thread reminder", OwnerChannelID: "channel-1", TargetChannelID: "thread-1", OneShot: true, Prompt: "notify", Enabled: true, NextRun: "2030-01-01T00:00:00Z"},
+	}
+	content, components := buildCronListPage(jobs, 0, "channel-1", "thread-1", time.UTC)
+	if !strings.Contains(content, "Parent recurring") || !strings.Contains(content, "Thread reminder") ||
+		!strings.Contains(content, "Manage this parent-channel recurring task from the parent channel") {
+		t.Fatalf("thread cron page content = %s", content)
+	}
+	customIDs := cronComponentCustomIDs(components)
+	if containsString(customIDs, "cron_pause_cron") || containsString(customIDs, "cron_edit_cron") ||
+		containsString(customIDs, "cron_run_cron") || containsString(customIDs, "cron_delete_cron") {
+		t.Fatalf("thread recurring task exposed management controls: %v", customIDs)
+	}
+	if !containsString(customIDs, "cron_pause_reminder") || !containsString(customIDs, "cron_edit_reminder") {
+		t.Fatalf("thread reminder controls missing: %v", customIDs)
+	}
+}
+
+func TestCronListPageMutationPreservesInventoryAndNavigation(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := []*heartbeat.CronJob{
+		{ID: "first", Name: "First", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 8 * * *", Prompt: "first", Enabled: true},
+		{ID: "second", Name: "Second", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *", Prompt: "second", Enabled: true},
+	}
+	for _, job := range jobs {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, components := buildCronListPage(store.ListByOwner("channel-1"), 0, "channel-1", "channel-1", time.UTC)
+	interaction := cronButtonInteraction("cron_pause_first")
+	interaction.Member.User.ID = "gm"
+	interaction.Message = &discordgo.Message{Components: components}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{
+		cronStore: store,
+		cronTask:  heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 5),
+		gmUserIDs: parseDiscordUserIDSet("gm"),
+	}
+	b.handleCronButton(ds, interaction)
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	body := bodies[0]
+	for _, want := range []string{"Paused", "First", "Second", "Page 1/1", "cron_page_current_0"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("updated cron page missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestCronDeleteRequiresConfirmationAndReauthorization(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &heartbeat.CronJob{
+		ID: "delete-me", Name: "Delete me", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{
+		cronStore: store,
+		cronTask:  heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 5),
+		gmUserIDs: parseDiscordUserIDSet("gm"),
+	}
+
+	request := cronButtonInteraction("cron_delete_" + job.ID)
+	request.Member.User.ID = "gm"
+	b.handleCronButton(ds, request)
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	if _, ok := store.Get(job.ID); !ok {
+		t.Fatal("first delete click removed the job without confirmation")
+	}
+	if body := bodies[0]; !strings.Contains(body, "Permanently delete") || !strings.Contains(body, "cron_delete_confirm_"+job.ID) {
+		t.Fatalf("delete confirmation response = %s", body)
+	}
+
+	confirm := cronButtonInteraction("cron_delete_confirm_" + job.ID)
+	confirm.Member.User.ID = "gm"
+	b.gmUserIDs = map[string]bool{}
+	b.handleCronButton(ds, confirm)
+	_, bodies = waitDiscordRequests(t, rt, 3)
+	if _, ok := store.Get(job.ID); !ok {
+		t.Fatal("delete confirmation bypassed permission revocation")
+	}
+	if body := bodies[2]; !strings.Contains(body, "channel manager") {
+		t.Fatalf("revoked delete confirmation response = %s", body)
+	}
+
+	b.gmUserIDs = parseDiscordUserIDSet("gm")
+	b.handleCronButton(ds, confirm)
+	_, bodies = waitDiscordRequests(t, rt, 4)
+	if _, ok := store.Get(job.ID); ok {
+		t.Fatal("authorized confirmed delete left the job in storage")
+	}
+	if body := bodies[3]; !strings.Contains(body, "Deleted") {
+		t.Fatalf("confirmed delete response = %s", body)
+	}
+}
+
+func TestReminderCreatedMessageDistinguishesAgentMode(t *testing.T) {
+	L.Load("en")
+	message := reminderCreatedMessage(
+		time.Date(2030, time.January, 2, 9, 30, 0, 0, time.UTC),
+		time.UTC,
+		"thread-1",
+		true,
+		"check deployment",
+	)
+	for _, want := range []string{"2030/01/02 09:30", "UTC", "<#thread-1>", "Agent execution", "/cron-list"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("agent reminder confirmation missing %q: %s", want, message)
+		}
+	}
+}
+
+func TestLegacyCronListRedirectsWithoutExposingPrompt(t *testing.T) {
+	L.Load("en")
+	var reply string
+	b := &Bot{}
+	b.handleCronTextCommand(nil, cmdCtx{reply: func(message string) { reply = message }}, "!cron list")
+	if !strings.Contains(reply, "/cron-list") || strings.Contains(reply, "Prompt") {
+		t.Fatalf("legacy cron list reply = %q", reply)
+	}
+}
+
+func cronComponentCustomIDs(components []discordgo.MessageComponent) []string {
+	var customIDs []string
+	for _, component := range components {
+		row, ok := cronActionRow(component)
+		if !ok {
+			continue
+		}
+		for _, child := range row.Components {
+			button, ok := cronButton(child)
+			if ok {
+				customIDs = append(customIDs, button.CustomID)
+			}
+		}
+	}
+	return customIDs
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestCronListParentAndThreadScopesOrdinaryCreator(t *testing.T) {
 	L.Load("en")
 	dir := t.TempDir()
@@ -639,6 +864,20 @@ func TestThreadReminderPersistsParentOwnerAndThreadTarget(t *testing.T) {
 
 	b.handleRemind(ds, interaction, auditCtx, "2999-01-01 09:00", "check deployment", false)
 
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	var response struct {
+		Data struct {
+			Content string `json:"content"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &response); err != nil {
+		t.Fatalf("decode reminder confirmation: %v", err)
+	}
+	for _, want := range []string{"2999/01/01 09:00", "UTC", "<#thread-1>", "Notify only", "check deployment", "/cron-list"} {
+		if !strings.Contains(response.Data.Content, want) {
+			t.Fatalf("reminder confirmation missing %q: %s", want, response.Data.Content)
+		}
+	}
 	jobs := store.All()
 	if len(jobs) != 1 || jobs[0].OwnerChannelID != "channel-1" || jobs[0].TargetChannelID != "thread-1" || jobs[0].CreatedByID != "viewer" {
 		t.Fatalf("thread reminder = %+v", jobs)

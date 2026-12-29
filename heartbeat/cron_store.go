@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -391,6 +392,7 @@ func (s *CronStore) ListByOwner(ownerChannelID string) []*CronJob {
 			out = append(out, &cp)
 		}
 	}
+	sortCronJobs(out)
 	return out
 }
 
@@ -411,7 +413,35 @@ func (s *CronStore) ListForTarget(ownerChannelID, targetChannelID string) []*Cro
 		cp := *job
 		out = append(out, &cp)
 	}
+	sortCronJobs(out)
 	return out
+}
+
+func sortCronJobs(jobs []*CronJob) {
+	sort.SliceStable(jobs, func(a, b int) bool {
+		left, leftOK := cronJobNextRun(jobs[a])
+		right, rightOK := cronJobNextRun(jobs[b])
+		if leftOK != rightOK {
+			return leftOK
+		}
+		if leftOK && !left.Equal(right) {
+			return left.Before(right)
+		}
+		leftName := strings.ToLower(strings.TrimSpace(jobs[a].Name))
+		rightName := strings.ToLower(strings.TrimSpace(jobs[b].Name))
+		if leftName != rightName {
+			return leftName < rightName
+		}
+		return jobs[a].ID < jobs[b].ID
+	})
+}
+
+func cronJobNextRun(job *CronJob) (time.Time, bool) {
+	if job == nil {
+		return time.Time{}, false
+	}
+	nextRun, err := time.Parse(time.RFC3339, strings.TrimSpace(job.NextRun))
+	return nextRun, err == nil
 }
 
 // ListAffectedByTarget returns jobs owned by, delivered to, or currently
