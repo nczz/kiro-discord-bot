@@ -202,12 +202,11 @@ func (b *Bot) handleReminderEditSubmit(ds *discordgo.Session, i *discordgo.Inter
 	}
 	fields := modalFields(i.ModalSubmitData())
 	name, timeInput, content := fields["reminder_name"], fields["reminder_time"], fields["reminder_content"]
-	target, err := heartbeat.ParseTime(timeInput, b.cronLocationOrLocal())
+	target, nextRun, err := reminderEditTime(job, timeInput, b.cronLocationOrLocal())
 	if err != nil {
 		respondInteraction(ds, i, L.Get("remind.update.invalid_time"))
 		return
 	}
-	nextRun := target.Format(time.RFC3339)
 	updated, err := b.updateReminderFromInteraction(ds, i, job, heartbeat.ReminderUpdate{
 		Name: &name, ScheduleHuman: &timeInput, NextRun: &nextRun, Prompt: &content,
 	})
@@ -217,6 +216,19 @@ func (b *Bot) handleReminderEditSubmit(ds *discordgo.Session, i *discordgo.Inter
 	}
 	b.updateCronCard(ds, i, updated, L.Getf("remind.updated",
 		updated.Name, target.In(b.cronLocationOrLocal()).Format("2006/01/02 15:04"), truncate(updated.Prompt, 200)))
+}
+
+func reminderEditTime(job *heartbeat.CronJob, input string, loc *time.Location) (time.Time, string, error) {
+	if job != nil && strings.TrimSpace(input) == strings.TrimSpace(job.ScheduleHuman) {
+		if target, err := time.Parse(time.RFC3339, strings.TrimSpace(job.NextRun)); err == nil {
+			return target.In(loc), job.NextRun, nil
+		}
+	}
+	target, err := heartbeat.ParseTime(input, loc)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	return target, target.Format(time.RFC3339), nil
 }
 
 func (b *Bot) updateReminderFromInteraction(ds *discordgo.Session, i *discordgo.InteractionCreate, job *heartbeat.CronJob, update heartbeat.ReminderUpdate) (*heartbeat.CronJob, error) {
@@ -569,19 +581,26 @@ func (b *Bot) updateCronCard(ds *discordgo.Session, i *discordgo.InteractionCrea
 }
 
 // handleCronRun handles /cron-run <name>
-func (b *Bot) handleCronRun(ds *discordgo.Session, i *discordgo.InteractionCreate, auditCtx cmdCtx, name string) {
+func (b *Bot) handleCronRun(ds *discordgo.Session, i *discordgo.InteractionCreate, auditCtx cmdCtx, selector string) {
 	const command = "cron-run"
-	job, ok := b.cronStore.FindByOwnerAndName(auditCtx.channelID, name)
-	if !ok {
-		b.respondInteractionForCommand(ds, i, auditCtx, command, L.Getf("cron.not_found", name), nil)
+	job, err := b.cronStore.ResolveRecurringByOwner(auditCtx.channelID, selector)
+	if err != nil {
+		b.respondInteractionForCommand(ds, i, auditCtx, command, cronLookupErrorMessage(err, selector), nil)
 		return
 	}
-	job, err := b.cronTask.RunJobNow(b.cronInteractionMutationRequest(ds, i, job.ID))
+	job, err = b.cronTask.RunJobNow(b.cronInteractionMutationRequest(ds, i, job.ID))
 	if err != nil {
 		b.respondInteractionForCommand(ds, i, auditCtx, command, cronMutationErrorMessage(err), nil)
 		return
 	}
 	b.respondInteractionForCommand(ds, i, auditCtx, command, L.Getf("cron.running", job.Name), nil)
+}
+
+func cronLookupErrorMessage(err error, selector string) string {
+	if errors.Is(err, heartbeat.ErrCronLookupAmbiguous) {
+		return L.Get("cron.lookup.ambiguous")
+	}
+	return L.Getf("cron.not_found", selector)
 }
 
 func (b *Bot) respondInteractionForCommand(ds *discordgo.Session, i *discordgo.InteractionCreate, auditCtx cmdCtx, command, msg string, metadata map[string]any) {
@@ -674,13 +693,13 @@ func (b *Bot) handleCronTextCommand(ds *discordgo.Session, ctx cmdCtx, content s
 			ctx.sendReply(L.Getf("setup.required.command", "!cron run"))
 			return
 		}
-		name := strings.TrimSpace(strings.TrimPrefix(content, "!cron run "))
-		job, ok := b.cronStore.FindByOwnerAndName(ctx.channelID, name)
-		if !ok {
-			ctx.sendReply(L.Getf("cron.not_found", name))
+		selector := strings.TrimSpace(strings.TrimPrefix(content, "!cron run "))
+		job, err := b.cronStore.ResolveRecurringByOwner(ctx.channelID, selector)
+		if err != nil {
+			ctx.sendReply(cronLookupErrorMessage(err, selector))
 			return
 		}
-		job, err := b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
+		job, err = b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
 			JobID:                 job.ID,
 			ContextOwnerChannelID: ctx.channelID,
 			ContextTargetID:       ctx.targetID,

@@ -1992,6 +1992,74 @@ func TestMonitorRunAutocompleteRequiresManager(t *testing.T) {
 	}
 }
 
+func TestCronRunAutocompleteListsOnlyRecurringJobsByStableID(t *testing.T) {
+	L.Load("en")
+	store, err := heartbeat.NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []*heartbeat.CronJob{
+		{ID: "cron-1", Name: "Daily check", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *", ScheduleHuman: "daily 09:00", Prompt: "check", Enabled: true},
+		{ID: "reminder-1", Name: "Daily reminder", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", OneShot: true, Prompt: "notify", Enabled: true},
+	} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{cronStore: store, gmUserIDs: parseDiscordUserIDSet("gm")}
+	b.handleAutocomplete(ds, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "interaction-cron-candidates", Token: "token-cron-candidates", GuildID: "guild-1", ChannelID: "channel-1",
+		Type:   discordgo.InteractionApplicationCommandAutocomplete,
+		Member: &discordgo.Member{User: &discordgo.User{ID: "gm", Username: "GM"}},
+		Data: discordgo.ApplicationCommandInteractionData{
+			Name: "cron-run",
+			Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+				Name: "name", Type: discordgo.ApplicationCommandOptionString, Value: "daily", Focused: true,
+			}},
+		},
+	}})
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	body := bodies[0]
+	if !strings.Contains(body, "Daily check") || !strings.Contains(body, `"value":"cron-1"`) {
+		t.Fatalf("recurring autocomplete choice missing stable ID: %s", body)
+	}
+	if strings.Contains(body, "Daily reminder") || strings.Contains(body, "reminder-1") {
+		t.Fatalf("one-shot reminder leaked into cron-run autocomplete: %s", body)
+	}
+}
+
+func TestCronRunRejectsAmbiguousTypedName(t *testing.T) {
+	L.Load("en")
+	store, err := heartbeat.NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cron-a", "cron-b"} {
+		if err := store.Add(&heartbeat.CronJob{
+			ID: id, Name: "Duplicate", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+			Schedule: "0 9 * * *", Prompt: "check", Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{cronStore: store}
+	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "interaction-cron-ambiguous", Token: "token-cron-ambiguous", GuildID: "guild-1", ChannelID: "channel-1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "gm", Username: "GM"}},
+	}}
+	b.handleCronRun(ds, interaction, cmdCtx{channelID: "channel-1", targetID: "channel-1", userID: "gm"}, "Duplicate")
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	if body := bodies[0]; !strings.Contains(body, "More than one recurring task") {
+		t.Fatalf("ambiguous cron-run response = %s", body)
+	}
+}
+
 func TestCronRunAutocompleteRequiresManager(t *testing.T) {
 	L.Load("en")
 	store, err := heartbeat.NewCronStore(t.TempDir())

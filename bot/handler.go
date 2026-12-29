@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1531,11 +1532,32 @@ func (b *Bot) handleAutocomplete(ds *discordgo.Session, i *discordgo.Interaction
 			}
 		}
 	} else {
-		for _, job := range b.cronStore.ListByOwner(i.ChannelID) {
-			if typed == "" || strings.Contains(strings.ToLower(job.Name), typed) {
+		jobs := b.cronStore.ListByOwner(i.ChannelID)
+		sort.Slice(jobs, func(a, b int) bool {
+			left := strings.ToLower(strings.TrimSpace(jobs[a].Name))
+			right := strings.ToLower(strings.TrimSpace(jobs[b].Name))
+			if left == right {
+				return jobs[a].ID < jobs[b].ID
+			}
+			return left < right
+		})
+		for _, job := range jobs {
+			if job.OneShot {
+				continue
+			}
+			name := strings.TrimSpace(job.Name)
+			if typed == "" || strings.Contains(strings.ToLower(name), typed) {
+				label := name
+				schedule := strings.TrimSpace(job.ScheduleHuman)
+				if schedule == "" {
+					schedule = strings.TrimSpace(job.Schedule)
+				}
+				if schedule != "" {
+					label = truncate(name, 72) + " — " + truncate(schedule, 20)
+				}
 				choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
-					Name:  secrets.RedactEnv(job.Name),
-					Value: job.Name,
+					Name:  secrets.RedactEnv(label),
+					Value: job.ID,
 				})
 			}
 			if len(choices) >= 25 {

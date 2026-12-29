@@ -54,12 +54,12 @@ func (b *Bot) cmdWebShareCronRun(ctx cmdCtx) {
 		ctx.reply(L.Getf("setup.required.command", "/cron-run"))
 		return
 	}
-	job, ok := b.cronStore.FindByOwnerAndName(ctx.channelID, name)
-	if !ok {
-		ctx.reply(L.Getf("cron.not_found", name))
+	job, err := b.cronStore.ResolveRecurringByOwner(ctx.channelID, name)
+	if err != nil {
+		ctx.reply(cronLookupErrorMessage(err, name))
 		return
 	}
-	job, err := b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
+	job, err = b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
 		JobID:                 job.ID,
 		ContextOwnerChannelID: ctx.channelID,
 		ContextTargetID:       ctx.targetID,

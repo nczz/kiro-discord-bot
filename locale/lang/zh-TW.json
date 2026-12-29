@@ -719,6 +719,7 @@
   "cron.list.header": "📋 **排程任務列表**\n\n",
   "cron.list.target": "發送位置",
   "cron.not_found": "❌ 找不到任務：%s",
+  "cron.lookup.ambiguous": "❌ 有多筆週期性任務使用相同名稱，請從 `/cron-run` 自動完成清單選擇正確任務。",
   "cron.mutation.not_found": "❌ 這筆排程已不存在。",
   "cron.mutation.forbidden": "❌ 只有提醒建立者或頻道管理員可以變更這筆排程。",
   "cron.mutation.invalid_target": "❌ 這筆排程不屬於目前頻道或討論串。",

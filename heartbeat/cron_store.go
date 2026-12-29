@@ -87,6 +87,8 @@ var (
 	ErrCronMutationForbidden   = errors.New("scheduled job mutation requires its creator or a channel manager")
 	ErrCronMutationRunning     = errors.New("scheduled job is already running")
 	ErrCronMutationOneShot     = errors.New("operation is not supported for one-time reminders")
+	ErrCronLookupNotFound      = errors.New("recurring scheduled job not found")
+	ErrCronLookupAmbiguous     = errors.New("multiple recurring scheduled jobs use the same name")
 )
 
 // ValidateCronUpdate validates the shape and values of a partial cron update.
@@ -439,17 +441,37 @@ func (s *CronStore) All() []*CronJob {
 	return out
 }
 
-// FindByOwnerAndName finds a job by name within an owner channel.
-func (s *CronStore) FindByOwnerAndName(ownerChannelID, name string) (*CronJob, bool) {
+// ResolveRecurringByOwner resolves a recurring job by stable ID or, for typed
+// command compatibility, by an unambiguous exact name within one owner.
+func (s *CronStore) ResolveRecurringByOwner(ownerChannelID, selector string) (*CronJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, job := range s.jobs {
-		if job.OwnerChannelID == ownerChannelID && job.Name == name {
-			cp := *job
-			return &cp, true
-		}
+
+	ownerChannelID = strings.TrimSpace(ownerChannelID)
+	selector = strings.TrimSpace(selector)
+	if ownerChannelID == "" || selector == "" {
+		return nil, ErrCronLookupNotFound
 	}
-	return nil, false
+	if job, ok := s.jobs[selector]; ok && !job.OneShot && job.OwnerChannelID == ownerChannelID {
+		cp := *job
+		return &cp, nil
+	}
+
+	var match *CronJob
+	for _, job := range s.jobs {
+		if job.OneShot || job.OwnerChannelID != ownerChannelID || job.Name != selector {
+			continue
+		}
+		if match != nil {
+			return nil, ErrCronLookupAmbiguous
+		}
+		cp := *job
+		match = &cp
+	}
+	if match == nil {
+		return nil, ErrCronLookupNotFound
+	}
+	return match, nil
 }
 
 func (s *CronStore) load() error {

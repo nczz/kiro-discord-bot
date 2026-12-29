@@ -228,6 +228,36 @@ func TestCronStoreListForTargetScopesOwnerInventory(t *testing.T) {
 	}
 }
 
+func TestCronStoreResolveRecurringByOwnerRejectsAmbiguousNamesAndReminders(t *testing.T) {
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []*CronJob{
+		{ID: "cron-a", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 8 * * *"},
+		{ID: "cron-b", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *"},
+		{ID: "cron-c", Name: "Weekly", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 8 * * 1"},
+		{ID: "reminder", Name: "Weekly", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", OneShot: true},
+	} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if job, err := store.ResolveRecurringByOwner("channel-1", "cron-b"); err != nil || job.ID != "cron-b" {
+		t.Fatalf("resolve by ID = %+v, %v", job, err)
+	}
+	if _, err := store.ResolveRecurringByOwner("channel-1", "Daily"); !errors.Is(err, ErrCronLookupAmbiguous) {
+		t.Fatalf("duplicate name error = %v, want ErrCronLookupAmbiguous", err)
+	}
+	if job, err := store.ResolveRecurringByOwner("channel-1", "Weekly"); err != nil || job.ID != "cron-c" {
+		t.Fatalf("reminder should not make recurring lookup ambiguous: %+v, %v", job, err)
+	}
+	if _, err := store.ResolveRecurringByOwner("channel-1", "reminder"); !errors.Is(err, ErrCronLookupNotFound) {
+		t.Fatalf("one-shot ID error = %v, want ErrCronLookupNotFound", err)
+	}
+}
+
 func TestCronTaskDisableExecutionThreadClearsReuseWithoutDisablingJob(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewCronStore(dir)

@@ -725,6 +725,7 @@
   "cron.list.header": "📋 **Scheduled Tasks**\n\n",
   "cron.list.target": "Delivery target",
   "cron.not_found": "❌ Task not found: %s",
+  "cron.lookup.ambiguous": "❌ More than one recurring task uses this name. Choose the exact task from `/cron-run` autocomplete.",
   "cron.mutation.not_found": "❌ This scheduled task no longer exists.",
   "cron.mutation.forbidden": "❌ Only the reminder creator or a channel manager can change this scheduled task.",
   "cron.mutation.invalid_target": "❌ This scheduled task does not belong to the current channel or thread.",

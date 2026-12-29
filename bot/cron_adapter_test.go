@@ -440,6 +440,53 @@ func TestReminderEditSubmitUsesSharedUpdateService(t *testing.T) {
 	}
 }
 
+func TestReminderEditSubmitPreservesUnchangedRelativeDeliveryTime(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextRun := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	job := &heartbeat.CronJob{
+		ID: "reminder-relative", Name: "Old", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", GuildID: "guild-1",
+		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "viewer",
+		NextRun: nextRun, ScheduleHuman: "+2h",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{
+		cronStore:    store,
+		cronTask:     heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 5),
+		cronTimezone: "UTC",
+	}
+	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "interaction-reminder-relative", Token: "token-reminder-relative", Type: discordgo.InteractionModalSubmit,
+		GuildID: "guild-1", ChannelID: "channel-1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "viewer", Username: "Viewer"}},
+		Data: discordgo.ModalSubmitInteractionData{
+			CustomID: "reminder_edit_modal_" + job.ID,
+			Components: []discordgo.MessageComponent{
+				&discordgo.ActionsRow{Components: []discordgo.MessageComponent{&discordgo.TextInput{CustomID: "reminder_name", Value: "New"}}},
+				&discordgo.ActionsRow{Components: []discordgo.MessageComponent{&discordgo.TextInput{CustomID: "reminder_time", Value: "+2h"}}},
+				&discordgo.ActionsRow{Components: []discordgo.MessageComponent{&discordgo.TextInput{CustomID: "reminder_content", Value: "new content"}}},
+			},
+		},
+	}}
+
+	b.handleReminderEditSubmit(ds, interaction, job.ID)
+	waitDiscordRequests(t, rt, 1)
+
+	got, ok := store.Get(job.ID)
+	if !ok || got.NextRun != nextRun {
+		t.Fatalf("unchanged relative edit shifted next run: got %+v, want %s", got, nextRun)
+	}
+}
+
 func TestOneShotReminderPauseUsesAuthenticatedUpdateService(t *testing.T) {
 	L.Load("en")
 	dir := t.TempDir()
