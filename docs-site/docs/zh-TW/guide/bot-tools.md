@@ -116,6 +116,8 @@ File egress 採保守設計：
 
 傳入的 Discord 附件 path 一律會以 JSON-lines manifest 列在 agent prompt，包含 filename、MIME type、size，以及可取得時的圖片尺寸。為避免 context window overflow，bot 只會在小型視覺批次使用 ACP image blocks：最多 3 張圖片，且圖片總大小最多 1 MiB。更大的圖片批次會維持 path-only，讓 agent 依 user prompt 需要再讀取或批次處理檔案。
 
+Human 只用附件直接 reply 本 bot 時，即使 Discord reply 關閉 author ping 也會被接受。Replied-to message 與近期討論會以 untrusted context 連同附件 manifest 一起提供。若 context 仍不足以判斷需求，agent 應提出一個精簡的釐清問題，不應靜默忽略訊息或臆測圖片內容。
+
 ## Mention Resolution
 
 Default bot-tools setup 會在 bot-owned MCP server 中啟用 `bot_resolve_mentions`。Resolver 會把「Wendy」這類名字解析成目前 bot task 可用的 verified `[[discord:user:...]]` placeholders。它會逐一執行 fresh Discord member search，再於每次 tool call 執行一次 bounded guild-member scan，以交叉檢查 exact 或 unique matches。它會更新 dynamic mention refs，final delivery 仍受 `AllowedMentions` 保護；ambiguous 或 missing names 必須請使用者確認。`BOT_TOOLS_MENTION_MEMBER_SCAN_LIMIT` 可調整預設 5000-member cross-check bound。獨立的 `discord_search_members` 只供 administrative read-only lookup，絕不授予 bot-task mentions。

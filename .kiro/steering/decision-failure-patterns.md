@@ -934,29 +934,33 @@ Regression expectation:
 Decision:
 
 - Full-listen ignores a human message that starts with another human's structured mention or replies to another human unless the message also explicitly mentions this bot.
-- Mention-only still requires explicit activation to start a conversation. After activation, a runtime-only 10-minute sliding participant lease permits that actor's unmentioned follow-ups; replying to a Discord-confirmed agent final response may add another actor.
+- Mention-only still requires explicit activation to start a conversation. A human's direct Discord reply to this bot is explicit activation even when author ping is disabled; an attachment-only direct reply is admitted and retains its replied-to/recent discussion context. After activation, a runtime-only 10-minute sliding participant lease permits that actor's unmentioned follow-ups; replying to a Discord-confirmed agent final response may add another actor.
 - An active bot task thread uses a 10-minute sliding room lease so another human may join without a mention. `/pause`, runtime/agent cleanup, thread archive/delete, or inactivity closes the applicable lease.
 
 Context:
 
 - Shared-channel users commonly address each other with leading mentions or Discord replies. Treating those messages as agent work makes the bot interrupt human conversation and consumes tokens.
 - Requiring every participant to mention the bot on every follow-up makes legitimate group collaboration unnatural.
+- Discord may populate a reply-author structured mention even when an attachment-only reply has no textual content. Treating that mention as a task-body target can silently discard the image before reaction, download, queueing, or ACP execution.
 
 Rejected alternatives:
 
 - Sending every message to the ACP agent for an answer/no-answer classification was rejected because input context and inference cost are already incurred before the decision.
+- Requiring text beside every attachment was rejected because it breaks the natural follow-up flow after the bot asks for a clearer image.
+- Accepting every attachment-only message in mention-only mode was rejected because unrelated uploads in shared channels would become agent work. The activation is the direct reply relationship, not the attachment alone.
 - A channel-wide lease that admits every human in a shared parent channel was rejected because unrelated conversation would become agent work.
 - Raw `@name` parsing, unresolved `<@...>` text, and per-message member REST lookup were rejected in favor of Discord's structured mentions and tracked delivered message IDs.
 
 Current scope:
 
 - Lease admission changes queue eligibility only. Each admitted message retains its own Discord actor for command authorization, confirmations, MCP policy, usage, and audit; no participant inherits the activator's authority.
-- Leading-human and reply-to-human intent guards override participant and room leases. An explicit self mention overrides those guards.
+- Leading-human and reply-to-human intent guards override participant and room leases. An explicit self mention overrides those guards. A leading peer mention continues to route to that peer even when the message is a reply to this bot.
+- Direct bot replies retain the replying human's actor identity and do not inherit command, confirmation, MCP, usage, or audit authority. Attachments continue through the established download, manifest, image-size, redaction, and discussion-context paths.
 - Lease state and tracked response IDs are content-free, bounded by the lease TTL, and intentionally not persisted across runtime restart.
 
 Regression expectation:
 
-- Cover leading standard/nickname human mentions, explicit self-mention override, human reply suppression, participant renewal/expiry, tracked reply joining, untracked reply rejection, room joining, `/pause` clearing, archive/delete cleanup, Discord-delivery-only reply anchors, and content-free `/doctor` output.
+- Cover leading standard/nickname human mentions, explicit self-mention override, human reply suppression, participant renewal/expiry, tracked reply joining, untracked reply rejection, room joining, `/pause` clearing, archive/delete cleanup, Discord-delivery-only reply anchors, content-free `/doctor` output, direct bot replies with author ping enabled or disabled, attachment-only replies, structured reply-author mentions without a direct reply, leading-peer redirects, large path-only images, and replied-to discussion context.
 
 #### Discord Bot Mentions Are Notification-Only; A2A Owns Delegation
 

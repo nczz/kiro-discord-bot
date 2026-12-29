@@ -5,8 +5,9 @@ The canonical listen-mode documentation now lives on the static documentation si
 ## Short Summary
 
 - Full-listen mode sends normal human channel messages to the agent, except messages clearly addressed to another human or explicitly mentioning another bot.
-- Mention-only mode requires a real Discord mention to start a conversation; an active participant or room lease can continue it without repeated mentions.
-- Participant leases let a human who mentions the bot or replies to a tracked agent response continue in the same target for 10 sliding minutes.
+- Mention-only mode requires a real Discord mention or a direct reply to this bot to start a conversation; an active participant or room lease can continue it without repeated mentions.
+- Participant leases let a human who mentions the bot or directly replies to one of its messages continue in the same target for 10 sliding minutes.
+- Attachment-only direct replies are admitted even with author ping disabled; replied-to and recent discussion context follows the attachment into the agent prompt.
 - Room leases let humans join an active bot task thread for 10 sliding minutes. `/pause`, runtime shutdown, thread archive, or inactivity closes the applicable lease.
 - A leading real mention of another human, or a reply to another human, stays ignored unless the message also explicitly mentions this bot.
 - `/pause` switches to mention-only, clears the target lease, and disables new parent-channel task threads.

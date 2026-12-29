@@ -116,6 +116,8 @@ File egress is intentionally conservative:
 
 Incoming attachment paths are always listed in the agent prompt as a JSON-lines manifest with filename, MIME type, size, and image dimensions when available. To avoid context-window failures, the bot only sends ACP image blocks for small visual batches: at most 3 image files and at most 1 MiB total image bytes. Larger image batches stay path-only in the prompt so the agent can inspect or process files on demand.
 
+An attachment-only human message sent as a direct reply to this bot is accepted even when Discord's reply author ping is disabled. The replied-to message and recent discussion are supplied as untrusted context alongside the attachment manifest. If that context does not establish the request, the agent should ask one concise clarification question instead of ignoring the message or inventing image contents.
+
 ## Mention Resolution
 
 Default bot-tools setup enables `bot_resolve_mentions` in the bot-owned MCP server. The resolver turns names such as "Wendy" into verified `[[discord:user:...]]` placeholders for the active bot task. It performs fresh per-name Discord member searches, then one bounded guild-member scan per tool call to cross-check exact or unique matches. It updates dynamic mention refs and keeps final delivery under `AllowedMentions`; ambiguous or missing names require clarification. `BOT_TOOLS_MENTION_MEMBER_SCAN_LIMIT` changes the default 5000-member cross-check bound. The separate `discord_search_members` tool is administrative read-only lookup and never grants bot-task mentions.
