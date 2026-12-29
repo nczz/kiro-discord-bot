@@ -17,7 +17,7 @@ Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind`
 `/cron-list` 會依 scope 顯示：
 
 - 在 parent channel 中，channel manager 可看到該 channel 擁有的所有 recurring jobs 與 reminders，包含投遞到 child threads 的 reminders。
-- 在 thread 中，channel manager 可看到 parent channel 的 recurring jobs，以及投遞到目前 exact thread 的 reminders；不會看到 sibling-thread reminders。
+- 在 thread 中，channel manager 可把 parent channel 的 recurring jobs 當成唯讀脈絡查看，並看到投遞到目前 exact thread 的 reminders；不會看到 sibling-thread reminders。Recurring job 必須回到 parent channel 管理。
 - 沒有 channel management permission 的成員，只能在相同 parent/thread scope 中看到自己建立的一次性 reminders；不會看到 recurring jobs 或其他建立者的 reminders。
 
 ## 背景監控
@@ -59,11 +59,15 @@ Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind`
 /remind 30 分鐘後 檢查部署狀態
 ```
 
-啟用 `agent` 時，到期會請 agent 工作；否則 bot 只送出提醒文字。不論走哪一種執行路徑，完成後一次性 reminder 都會從 storage 移除，也不再出現在 `/cron-list`。
+啟用 `agent` 時，到期會請 agent 工作；否則 bot 只送出提醒文字。建立完成訊息會列出絕對投遞時間與時區、exact delivery target、執行模式，以及 `/cron-list` 管理提示。不論走哪一種執行路徑，完成後一次性 reminder 都會從 storage 移除，也不再出現在 `/cron-list`。
 
-`/cron-list` 會標示每筆排程的 delivery target，並提供 pause/resume、edit 與 delete controls。Edit 可修改 reminder 的 name、未來 delivery time 與 content。每次點擊 control 時，scheduler 都會重新驗證權限：reminder 建立者可從 parent-channel aggregate 或 exact delivery thread 管理自己的 reminder；channel manager 可管理 parent channel 擁有的所有排程。Recurring job 仍只允許 manager 管理。
+`/cron-list` 會先依 next run、再依名稱排序，每頁最多四筆。清單會標示每筆排程的 delivery target，並對已授權項目提供 pause/resume、edit 與 delete controls。Edit 可修改 reminder 的 name、未來 delivery time 與 content；若表單中的相對時間（例如 `+30m`）沒有變更，送出時會保留原本的絕對投遞時間。Reminder 建立者可從 parent-channel aggregate 或 exact delivery thread 管理自己的 reminder。Channel manager 可從兩種 view 管理 reminders，但 child thread 中的 parent recurring jobs 是唯讀資訊，必須回 parent channel 管理。
 
-Agent-backed reminder 若投遞到既有 thread，會直接重用該 thread，不會再建立巢狀 scheduler thread。
+Delete 會先顯示包含任務類型與 delivery target 的確認畫面；確認時會再次檢查當下權限，通過後才永久刪除。
+
+`/cron-run` 自動完成只列 recurring jobs，選擇後以穩定 job ID 執行。手動輸入唯一的完整名稱仍可使用；若多筆 recurring jobs 同名，bot 會拒絕任意挑選，並要求 manager 從自動完成清單選擇。
+
+Scheduler 會在每次操作 control 時重新驗證權限。Agent-backed reminder 若投遞到既有 thread，會直接重用該 thread，不會再建立巢狀 scheduler thread。舊式文字 `!cron list` 不會公開排程 Prompt，而會引導 requester 改用私密的 `/cron-list` interaction。
 
 ## 進階：MCP 建立的排程
 

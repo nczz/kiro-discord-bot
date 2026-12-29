@@ -17,7 +17,7 @@ Create and manage recurring cron jobs and monitors in the parent channel. `/remi
 `/cron-list` is scope-aware:
 
 - In the parent channel, a channel manager sees every recurring job and every reminder owned by that channel, including reminders delivered to child threads.
-- In a thread, a channel manager sees the parent channel's recurring jobs plus reminders delivered to that exact thread; sibling-thread reminders stay hidden.
+- In a thread, a channel manager sees the parent channel's recurring jobs as read-only context plus reminders delivered to that exact thread; sibling-thread reminders stay hidden. Manage recurring jobs from the parent channel.
 - A member without channel-management permission sees only their own one-time reminders in the same parent/thread scope. Recurring jobs and other creators' reminders stay hidden.
 
 ## Background monitors
@@ -59,11 +59,15 @@ Use `/remind` for one future delivery:
 /remind +30m Check the deployment
 ```
 
-If `agent` is enabled, the reminder asks the agent to work when due. Otherwise the bot sends the reminder text. After either execution path finishes, the one-time reminder is removed from storage and no longer appears in `/cron-list`.
+If `agent` is enabled, the reminder asks the agent to work when due. Otherwise the bot sends the reminder text. The creation confirmation shows the absolute delivery time and timezone, exact delivery target, execution mode, and `/cron-list` management hint. After either execution path finishes, the one-time reminder is removed from storage and no longer appears in `/cron-list`.
 
-`/cron-list` shows each job's delivery target and gives authorized users pause/resume, edit, and delete controls. Editing a reminder can change its name, future delivery time, and content. The scheduler rechecks authorization when every control is clicked: a reminder creator may manage their own reminder from its parent-channel aggregate or exact delivery thread, while a channel manager may manage every schedule owned by the parent channel. Recurring jobs remain manager-only.
+`/cron-list` sorts visible work by next run and then name, with up to four items per page. It shows each job's delivery target and gives authorized users pause/resume, edit, and delete controls. Editing a reminder can change its name, future delivery time, and content; submitting an unchanged relative expression such as `+30m` preserves the original absolute delivery time. A reminder creator may manage their own reminder from its parent-channel aggregate or exact delivery thread. A channel manager may manage reminders from either view, but parent recurring jobs are read-only in child threads and must be managed from the parent channel.
 
-An agent-backed reminder delivered to an existing thread reuses that thread. It does not create a nested scheduler thread.
+Delete first opens a confirmation that shows the job type and delivery target. Confirming rechecks current authorization before permanent removal.
+
+`/cron-run` autocomplete lists recurring jobs only and sends a stable job ID when a choice is selected. A manually typed unique exact name remains supported; if multiple recurring jobs share that name, the bot refuses to choose arbitrarily and asks the manager to select from autocomplete.
+
+The scheduler rechecks authorization whenever a control is used. An agent-backed reminder delivered to an existing thread reuses that thread; it does not create a nested scheduler thread. Legacy text `!cron list` does not publish schedule prompts and instead directs the requester to the private `/cron-list` interaction.
 
 ## Advanced: MCP-created jobs
 

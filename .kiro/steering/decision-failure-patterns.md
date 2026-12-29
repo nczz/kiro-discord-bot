@@ -64,8 +64,8 @@ These are deliberate boundaries unless a new architecture task changes them:
 Decision:
 
 - Every scheduled job has a parent-channel owner and a Discord delivery target. Recurring jobs normally use the same channel for both; a reminder created in a thread is owned by the parent channel and delivered to that exact thread.
-- Parent-channel schedule listings aggregate all jobs owned by the channel, including reminders delivered to child threads. Thread listings include parent recurring jobs and reminders for that exact thread, never sibling-thread reminders.
-- Schedule controls are reauthorized by the scheduler at mutation time. Channel managers may manage the complete owner inventory; an ordinary reminder creator may view and manage only their own reminder.
+- Parent-channel schedule listings aggregate all jobs owned by the channel, including reminders delivered to child threads. Thread listings include parent recurring jobs as read-only context and reminders for that exact thread, never sibling-thread reminders.
+- Schedule controls are reauthorized by the scheduler at mutation time. Channel managers manage recurring jobs from the parent channel and may manage reminders from the parent aggregate or exact delivery thread; an ordinary reminder creator may view and manage only their own reminder.
 
 Context:
 
@@ -79,13 +79,19 @@ Rejected alternatives:
 - Showing every sibling-thread reminder in every thread was rejected because it leaks unrelated thread-local work and creates a noisy local view.
 - Treating a scheduler-created execution thread as the job owner or delivery target was rejected because deleting that output thread should allow recreation, not disable the recurring job.
 - Authorizing buttons only when `/cron-list` is rendered was rejected because Discord components can outlive permission changes.
+- Allowing child-thread controls to mutate parent recurring jobs was rejected because a local thread view should not carry parent-scope destructive authority.
+- Sending one Discord follow-up per job was rejected because map order was unstable and a large owner inventory could create noisy, rate-limit-prone interactions.
 
 Current scope:
 
 - Persistence keeps legacy `channel_id` as the delivery-target JSON key and adds `owner_channel_id`; legacy one-shot reminders recover owners from channel metadata and live Gateway state.
 - Scheduler runtime initialization, CWD, temporary agents, and usage attribution use the owner. Availability checks and notifications use the delivery target. Agent-backed reminders reuse an existing delivery thread rather than creating a nested thread.
 - Deleting an owner disables every owned schedule. Deleting a delivery thread disables reminders targeted there. Deleting a scheduler-created execution thread clears only its reusable reference.
-- Discord, WebShare, and bot-tools use the same parent aggregate/thread-local scope and creator/manager visibility rules. Recurring cron mutations remain manager-only.
+- Discord, WebShare, and bot-tools use the same parent aggregate/thread-local scope and creator/manager visibility rules. Recurring cron mutations remain manager-only and require parent-channel context.
+- Discord `/cron-list` sorts by next run and name, renders at most four jobs plus navigation per page, and re-renders the current page after mutations.
+- Permanent deletion requires a confirmation interaction and repeats scheduler authorization at confirmation time.
+- Reminder confirmations expose the absolute time, timezone, delivery target, execution mode, and management command. Editing content without changing a relative time expression preserves the original absolute deadline.
+- `/cron-run` autocomplete excludes reminders and submits stable job IDs. Exact-name fallback fails on duplicates instead of relying on map iteration. Legacy `!cron list` redirects to the private slash command instead of publishing prompts.
 
 Future trigger:
 
@@ -93,7 +99,7 @@ Future trigger:
 
 Verification:
 
-- Regression coverage must prove legacy migration, parent aggregation, sibling exclusion, creator filtering, manager access, mutation-time reauthorization, MCP parity, existing-thread reuse, and distinct owner/delivery lifecycle behavior.
+- Regression coverage must prove legacy migration, deterministic pagination, parent aggregation, sibling exclusion, creator filtering, GM/manager access, thread read-only recurring jobs, confirmation-time reauthorization, stable recurring lookup, unchanged relative deadlines, MCP parity, existing-thread reuse, and distinct owner/delivery lifecycle behavior.
 
 ### Strict Pure mcp-discord
 
