@@ -95,6 +95,15 @@ func messageStartsWithOtherHumanMention(m *discordgo.MessageCreate, content, sel
 	return false
 }
 
+func messageRepliesToUser(m *discordgo.MessageCreate, userID string) bool {
+	return m != nil &&
+		m.Message != nil &&
+		m.ReferencedMessage != nil &&
+		m.ReferencedMessage.Author != nil &&
+		userID != "" &&
+		m.ReferencedMessage.Author.ID == userID
+}
+
 func messageRepliesToOtherHuman(m *discordgo.MessageCreate, selfID string) bool {
 	if m == nil || m.Message == nil || m.ReferencedMessage == nil || m.ReferencedMessage.Author == nil {
 		return false
@@ -557,7 +566,7 @@ func buildPromptThreadWithMentions(text string, attachments []string, channelID,
 	if text != "" {
 		sb.WriteString(text)
 	} else if len(attachments) > 0 {
-		sb.WriteString("Please review the attached file(s).")
+		sb.WriteString("Please inspect the attached file(s) and use any replied-to or recent Discord discussion context to understand the user's request. If the intent remains ambiguous, ask one concise clarification question.")
 	}
 	return sb.String()
 }
@@ -634,7 +643,7 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 	isCommand := strings.HasPrefix(content, "!")
 	isHuman := !m.Author.Bot
 	addressesSelf := false
-	if isHuman && isMentioned {
+	if isHuman {
 		addressesSelf = b.humanMessageAddressesSelf(m, content, selfID)
 	}
 
@@ -679,7 +688,7 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
-	if !m.Author.Bot && !isMentioned && b.messageMentionsOtherPeer(m, content, selfID) {
+	if !m.Author.Bot && !addressesSelf && b.messageMentionsOtherPeer(m, content, selfID) {
 		log.Printf("[handler] ignored human msg reason=other_peer_mentioned channel=%s thread=%t msg=%s", m.ChannelID, parentChannelID != "", m.ID)
 		return
 	}
@@ -693,11 +702,11 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 	if isHuman && !isCommand && !isMentioned && b.manager != nil {
 		conversationAllowed, _ = b.manager.AdmitConversationFollowup(m.ChannelID, m.Author.ID, repliedMessageID(m), now)
 	}
-	if isHuman && isMentioned && b.manager != nil {
+	if isHuman && addressesSelf && b.manager != nil {
 		b.manager.ActivateConversation(m.ChannelID, m.Author.ID, parentChannelID != "", now)
 	}
 
-	if !m.Author.Bot && !isCommand && !isMentioned && !conversationAllowed {
+	if !m.Author.Bot && !isCommand && !addressesSelf && !conversationAllowed {
 		if mentionRequired, mentionReason := b.requiresHumanMention(ds, m.ChannelID, parentChannelID, selfID); mentionRequired {
 			log.Printf("[handler] ignored human msg reason=%s channel=%s thread=%t msg=%s", mentionReason, m.ChannelID, parentChannelID != "", m.ID)
 			return
@@ -705,7 +714,7 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 
 	// In pause mode, only respond to commands or mentions.
-	if !m.Author.Bot && b.manager.IsPaused(m.ChannelID) && !isCommand && !isMentioned && !conversationAllowed {
+	if !m.Author.Bot && b.manager.IsPaused(m.ChannelID) && !isCommand && !addressesSelf && !conversationAllowed {
 		return
 	}
 

@@ -345,19 +345,21 @@ func (b *Bot) messageMentionsSelf(m *discordgo.MessageCreate, content, selfID st
 
 func (b *Bot) humanMessageAddressesSelf(m *discordgo.MessageCreate, content, selfID string) bool {
 	content = strings.TrimSpace(content)
-	if content == "" || !b.messageMentionsSelf(m, content, selfID) {
+	repliesToSelf := messageRepliesToUser(m, selfID)
+	if content == "" {
+		return repliesToSelf && m != nil && m.Message != nil && len(m.Attachments) > 0
+	}
+
+	leading := b.leadingMentionPeerIDs(content)
+	if len(leading) > 0 {
+		for _, id := range leading {
+			if id == selfID {
+				return true
+			}
+		}
 		return false
 	}
-	leading := b.leadingMentionPeerIDs(content)
-	if len(leading) == 0 {
-		return true
-	}
-	for _, id := range leading {
-		if id == selfID {
-			return true
-		}
-	}
-	return false
+	return repliesToSelf || b.messageMentionsSelf(m, content, selfID)
 }
 
 func (b *Bot) leadingMentionPeerIDs(content string) []string {

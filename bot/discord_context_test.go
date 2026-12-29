@@ -59,6 +59,46 @@ func TestDiscordDiscussionContextIncludesReplyFocusAttachment(t *testing.T) {
 	b.markDiscordDiscussionContextDelivered(got)
 }
 
+func TestDiscordDiscussionContextIncludesBotReplyForAttachmentOnlyFollowup(t *testing.T) {
+	b := &Bot{discussionContext: newDiscordDiscussionContextCache()}
+	msg := &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID:        "trigger-1",
+		ChannelID: "channel-1",
+		GuildID:   "guild-1",
+		Author:    &discordgo.User{ID: "user-1", Username: "Bob"},
+		Attachments: []*discordgo.MessageAttachment{{
+			ID:          "att-1",
+			Filename:    "larger-screen.png",
+			ContentType: "image/png",
+			Size:        1_279_212,
+		}},
+		MessageReference: &discordgo.MessageReference{
+			MessageID: "bot-response",
+			ChannelID: "channel-1",
+		},
+		ReferencedMessage: &discordgo.Message{
+			ID:        "bot-response",
+			ChannelID: "channel-1",
+			GuildID:   "guild-1",
+			Content:   "Please upload a larger image so I can inspect it.",
+			Author:    &discordgo.User{ID: "bot-1", Username: "Self", Bot: true},
+		},
+	}}
+
+	got := b.buildDiscordDiscussionContext(nil, msg, discordDiscussionContextOptions{
+		TargetID:       "channel-1",
+		ProjectCWD:     t.TempDir(),
+		CurrentContent: "",
+		SelfID:         "bot-1",
+		SessionKey:     "session-1",
+	})
+	for _, want := range []string{"replied_to_message", "Please upload a larger image"} {
+		if !strings.Contains(got.Block, want) {
+			t.Fatalf("attachment-only reply context missing %q:\n%s", want, got.Block)
+		}
+	}
+}
+
 func TestDiscordDiscussionContextUsesSessionAwareDelta(t *testing.T) {
 	project := t.TempDir()
 	b := &Bot{discussionContext: newDiscordDiscussionContextCache()}

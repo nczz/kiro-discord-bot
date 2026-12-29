@@ -1287,6 +1287,108 @@ func TestHumanMessageAddressesSelfUsesStructuredMentions(t *testing.T) {
 	}
 }
 
+func TestHumanMessageAddressesSelfAcceptsDirectBotReplies(t *testing.T) {
+	b := &Bot{peers: parseBotPeers("AlphaBot:bot-1:role-1,BetaBot:bot-2:role-2")}
+	reply := func(authorID string, attachments []*discordgo.MessageAttachment, content string) *discordgo.MessageCreate {
+		return &discordgo.MessageCreate{Message: &discordgo.Message{
+			Content:     content,
+			Attachments: attachments,
+			ReferencedMessage: &discordgo.Message{
+				ID:     "referenced-message",
+				Author: &discordgo.User{ID: authorID, Bot: true},
+			},
+		}}
+	}
+	image := []*discordgo.MessageAttachment{{ID: "image-1", Filename: "screen.png", ContentType: "image/png"}}
+
+	tests := []struct {
+		name string
+		msg  *discordgo.MessageCreate
+		want bool
+	}{
+		{name: "attachment-only reply to self", msg: reply("bot-1", image, ""), want: true},
+		{name: "text reply to self without author ping", msg: reply("bot-1", nil, "please inspect this"), want: true},
+		{name: "empty reply without attachment", msg: reply("bot-1", nil, ""), want: false},
+		{name: "attachment-only reply to another bot", msg: reply("bot-2", image, ""), want: false},
+		{name: "reply redirects to leading peer", msg: reply("bot-1", image, "<@bot-2> please inspect this"), want: false},
+		{
+			name: "structured reply author mention without reply context",
+			msg: &discordgo.MessageCreate{Message: &discordgo.Message{
+				Mentions:    []*discordgo.User{{ID: "bot-1", Bot: true}},
+				Attachments: image,
+			}},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := b.humanMessageAddressesSelf(tt.msg, tt.msg.Content, "bot-1"); got != tt.want {
+				t.Fatalf("humanMessageAddressesSelf() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAttachmentOnlyDirectBotReplyReachesMessageRouting(t *testing.T) {
+	tests := []struct {
+		name         string
+		authorPing   bool
+		pauseChannel bool
+	}{
+		{name: "Discord reply author ping", authorPing: true},
+		{name: "Discord reply with author ping disabled", pauseChannel: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := testPeerPermissionSession(t, nil)
+			transport := &countingDiscordTransport{}
+			ds.Client = &http.Client{Transport: transport}
+			manager := channel.NewManager(channel.ManagerConfig{})
+			if tt.pauseChannel {
+				manager.Pause("channel-1")
+			}
+			b := &Bot{
+				manager:             manager,
+				discord:             ds,
+				seen:                newSeenMessages(),
+				setupPromptCooldown: newSetupPromptCooldown(nil),
+			}
+			defer b.seen.Stop()
+
+			var mentions []*discordgo.User
+			if tt.authorPing {
+				mentions = []*discordgo.User{{ID: "bot-1", Username: "Self", Bot: true}}
+			}
+			b.handleMessage(ds, &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID:        "attachment-reply",
+				ChannelID: "channel-1",
+				GuildID:   "guild-1",
+				Author:    &discordgo.User{ID: "viewer", Username: "Viewer"},
+				Mentions:  mentions,
+				Attachments: []*discordgo.MessageAttachment{{
+					ID:          "image-1",
+					Filename:    "screen.png",
+					ContentType: "image/png",
+					Size:        1_279_212,
+				}},
+				MessageReference: &discordgo.MessageReference{
+					MessageID: "bot-response",
+					ChannelID: "channel-1",
+				},
+				ReferencedMessage: &discordgo.Message{
+					ID:      "bot-response",
+					Author:  &discordgo.User{ID: "bot-1", Username: "Self", Bot: true},
+					Content: "Please upload a larger image.",
+				},
+			}})
+
+			if got := transport.Count(); got != 1 {
+				t.Fatalf("attachment-only direct reply produced %d Discord setup responses, want 1", got)
+			}
+		})
+	}
+}
+
 func TestBotAuthoredThreadMentionNeverEntersAgentIngress(t *testing.T) {
 	rt := &recordingDiscordTransport{}
 	ds := testPeerPermissionSession(t, nil)
@@ -3791,6 +3893,33 @@ func TestBuildPromptIncludesAttachmentManifestMetadata(t *testing.T) {
 	}
 	if !strings.Contains(got, "Do not infer image contents from filenames or metadata alone") {
 		t.Fatalf("prompt missing attachment manifest handling guidance:\n%s", got)
+	}
+}
+
+func TestBuildPromptAttachmentOnlyUsesDiscussionContext(t *testing.T) {
+	attachmentPath := filepath.Join(t.TempDir(), "screen.png")
+	if err := os.WriteFile(attachmentPath, []byte("image-bytes"), 0o600); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	contextBlock := "[Discord discussion context delta]\n{\"source\":\"replied_to_message\",\"content\":\"Please upload a larger image.\"}\n\n"
+	got := buildPromptThread(contextBlock, []string{attachmentPath}, "channel-1", "thread-1", "guild-1", "alice", "")
+	for _, want := range []string{"screen.png", "replied_to_message", "Please upload a larger image"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("attachment-only prompt missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestBuildPromptAttachmentOnlyRequestsContextualInspection(t *testing.T) {
+	attachmentPath := filepath.Join(t.TempDir(), "screen.png")
+	if err := os.WriteFile(attachmentPath, []byte("image-bytes"), 0o600); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	got := buildPromptThread("", []string{attachmentPath}, "channel-1", "thread-1", "guild-1", "alice", "")
+	for _, want := range []string{"inspect the attached file", "replied-to or recent Discord discussion context", "ask one concise clarification question"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("attachment-only prompt missing %q:\n%s", want, got)
+		}
 	}
 }
 
