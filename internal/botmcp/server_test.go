@@ -1863,6 +1863,8 @@ func TestWritePendingCreateAndListCron(t *testing.T) {
 		Action:           "delete",
 		JobID:            "job-123",
 		ContextChannelID: "ch-1",
+		ActorID:          "manager-1",
+		CanManageChannel: true,
 	}); err != nil {
 		t.Fatalf("writePending delete: %v", err)
 	}
@@ -1881,6 +1883,8 @@ func TestWritePendingUpdateCron(t *testing.T) {
 		JobID:            "job-1",
 		ContextChannelID: "ch-1",
 		Update:           &heartbeat.CronUpdate{Enabled: &disabled, Prompt: &newPrompt},
+		ActorID:          "manager-1",
+		CanManageChannel: true,
 	}); err != nil {
 		t.Fatalf("writePending update: %v", err)
 	}
@@ -2167,6 +2171,11 @@ func TestUpdateReminderToolRequiresCreatorOrChannelManager(t *testing.T) {
 
 func TestListCronJobsUsesParentForRecurringAndExactTargetForReminders(t *testing.T) {
 	dir := t.TempDir()
+	if err := channelmeta.Upsert(dir, channelmeta.Entry{
+		ID: "thread-1", GuildID: "guild-1", Name: "Project thread", Type: "thread", ParentChannelID: "channel-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cronDir := filepath.Join(dir, "cron")
 	if err := os.MkdirAll(cronDir, 0755); err != nil {
 		t.Fatal(err)
@@ -2179,12 +2188,84 @@ func TestListCronJobsUsesParentForRecurringAndExactTargetForReminders(t *testing
 	if err := os.WriteFile(filepath.Join(cronDir, "cron.json"), []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := listCronJobs(dir, "channel-1", "thread-1")
+	jobs, err := listCronJobs(dir, "channel-1", "thread-1", "manager-1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jobs) != 2 || jobs[0].ID != "cron" || jobs[0].OneShot || jobs[1].ID != "thread-reminder" || !jobs[1].OneShot || jobs[1].ScheduleHuman != "+1h" {
+	if len(jobs) != 2 || jobs[0].ID != "cron" || jobs[0].OneShot || jobs[1].ID != "thread-reminder" || !jobs[1].OneShot || jobs[1].ScheduleHuman != "+1h" || jobs[1].TargetType != "thread" || jobs[1].TargetName != "Project thread" {
 		t.Fatalf("scoped jobs = %+v, want parent cron plus exact thread reminder", jobs)
+	}
+}
+
+func TestListCronJobsFiltersOrdinaryActorToOwnReminders(t *testing.T) {
+	dir := t.TempDir()
+	cronDir := filepath.Join(dir, "cron")
+	if err := os.MkdirAll(cronDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data := `{
+		"cron":{"id":"cron","name":"Cron","owner_channel_id":"channel-1","channel_id":"channel-1","schedule":"0 9 * * *","prompt":"run","enabled":true,"created_by_id":"user-1"},
+		"mine":{"id":"mine","name":"Mine","owner_channel_id":"channel-1","channel_id":"thread-1","prompt":"mine","enabled":true,"one_shot":true,"created_by_id":"user-1"},
+		"other":{"id":"other","name":"Other","owner_channel_id":"channel-1","channel_id":"thread-1","prompt":"other","enabled":true,"one_shot":true,"created_by_id":"user-2"}
+	}`
+	if err := os.WriteFile(filepath.Join(cronDir, "cron.json"), []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	jobs, err := listCronJobs(dir, "channel-1", "channel-1", "user-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].ID != "mine" || jobs[0].TargetChannelID != "thread-1" {
+		t.Fatalf("ordinary actor jobs = %+v, want own reminder only", jobs)
+	}
+}
+
+func TestListCronToolUsesAuthenticatedParentAggregate(t *testing.T) {
+	dir := t.TempDir()
+	cronDir := filepath.Join(dir, "cron")
+	if err := os.MkdirAll(cronDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data := `{
+		"cron":{"id":"cron","name":"Manager Cron","owner_channel_id":"channel-1","channel_id":"channel-1","schedule":"0 9 * * *","prompt":"run","enabled":true},
+		"mine":{"id":"mine","name":"Mine","owner_channel_id":"channel-1","channel_id":"thread-1","prompt":"mine","enabled":true,"one_shot":true,"created_by_id":"user-1"},
+		"other":{"id":"other","name":"Other","owner_channel_id":"channel-1","channel_id":"thread-2","prompt":"other","enabled":true,"one_shot":true,"created_by_id":"user-2"}
+	}`
+	if err := os.WriteFile(filepath.Join(cronDir, "cron.json"), []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "target.json")
+	if err := os.WriteFile(statePath, []byte(`{"target_channel_id":"channel-1","requester_id":"user-1"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("BOT_TOOLS_CHANNEL_ID", "channel-1")
+	t.Setenv("BOT_TOOLS_TARGET_CHANNEL_ID", "channel-1")
+	t.Setenv("BOT_TOOLS_TARGET_STATE_PATH", statePath)
+	client := initializedTestClient(t, NewServer())
+
+	result := callTestTool(t, client, ToolListCron, map[string]any{"channel_id": "channel-1"})
+	if result.IsError {
+		t.Fatalf("ordinary list failed: %s", callToolText(t, result))
+	}
+	text := callToolText(t, result)
+	if !strings.Contains(text, `"Mine"`) || strings.Contains(text, `"Manager Cron"`) || strings.Contains(text, `"Other"`) {
+		t.Fatalf("ordinary parent aggregate = %s", text)
+	}
+
+	if err := os.WriteFile(statePath, []byte(`{"target_channel_id":"channel-1","requester_id":"manager-1","can_manage_channel":true}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result = callTestTool(t, client, ToolListCron, map[string]any{"channel_id": "channel-1"})
+	if result.IsError {
+		t.Fatalf("manager list failed: %s", callToolText(t, result))
+	}
+	text = callToolText(t, result)
+	for _, want := range []string{`"Manager Cron"`, `"Mine"`, `"Other"`, `"target_channel_id": "thread-1"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("manager parent aggregate missing %s: %s", want, text)
+		}
 	}
 }
 
@@ -2202,7 +2283,7 @@ func TestListCronJobsFiltersByChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jobs, err := listCronJobs(dir, "ch-1", "ch-1")
+	jobs, err := listCronJobs(dir, "ch-1", "ch-1", "manager-1", true)
 	if err != nil {
 		t.Fatalf("listCronJobs: %v", err)
 	}
@@ -2211,7 +2292,7 @@ func TestListCronJobsFiltersByChannel(t *testing.T) {
 	}
 
 	// Empty channel returns nil.
-	jobs, _ = listCronJobs(dir, "ch-nonexist", "ch-nonexist")
+	jobs, _ = listCronJobs(dir, "ch-nonexist", "ch-nonexist", "manager-1", true)
 	if len(jobs) != 0 {
 		t.Fatalf("expected empty, got %+v", jobs)
 	}

@@ -2876,7 +2876,7 @@ func TestSlashCommandsApplyVisibilityAndPermissionPolicy(t *testing.T) {
 	managed := map[string]bool{
 		"audit": true, "mcp": true, "cwd": true, "start": true, "agent": true, "thinking": true,
 		"webhook": true, "webshare": true, "steering": true,
-		"cron": true, "cron-list": true, "cron-run": true, "cron-prompt": true,
+		"cron": true, "cron-run": true, "cron-prompt": true,
 		"monitor-list": true, "monitor-run": true, "monitor-prompt": true,
 		"memory": true, "flashmemory": true, "clear": true,
 	}
@@ -3829,12 +3829,12 @@ func collectMCPComponentCustomIDs(components []discordgo.MessageComponent) []str
 }
 
 func TestChannelOnlySlashCommands(t *testing.T) {
-	for _, name := range []string{"start", "cwd", "steering", "agent", "cron", "cron-list", "cron-run", "cron-prompt", "remind"} {
+	for _, name := range []string{"start", "cwd", "steering", "agent", "cron", "cron-run", "cron-prompt"} {
 		if !isChannelOnlySlashCommand(name) {
 			t.Fatalf("expected /%s to be channel-only", name)
 		}
 	}
-	for _, name := range []string{"status", "usage", "reset", "cancel", "interrupt", "compact", "clear", "model", "models", "thinking", "memory", "flashmemory", "close", "resume", "session", "a2a"} {
+	for _, name := range []string{"status", "usage", "reset", "cancel", "interrupt", "compact", "clear", "model", "models", "thinking", "memory", "flashmemory", "close", "resume", "session", "a2a", "cron-list", "remind"} {
 		if isChannelOnlySlashCommand(name) {
 			t.Fatalf("did not expect /%s to be channel-only", name)
 		}

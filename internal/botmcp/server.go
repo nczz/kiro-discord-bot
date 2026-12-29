@@ -448,6 +448,13 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if botToolsWriteDisabled() {
 				return botToolsWriteDisabledResult(), nil
 			}
+			actor, err := authenticatedScheduleActorFor("scheduled task creation")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if !actor.CanManageChannel {
+				return mcp.NewToolResultError("scheduled task creation requires Discord channel management permission"), nil
+			}
 			name, _ := req.RequireString("name")
 			schedule, _ := req.RequireString("schedule")
 			prompt, _ := req.RequireString("prompt")
@@ -458,7 +465,6 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			}
 			guildID, _ := req.RequireString("guild_id")
 			createdBy, _ := req.RequireString("created_by")
-			createdByID := strings.TrimSpace(req.GetString("created_by_id", ""))
 			action := pendingAction{
 				Action: "create",
 				Job: &pendingJob{
@@ -468,8 +474,8 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 					OwnerChannelID:  ownerChannelID,
 					TargetChannelID: ownerChannelID,
 					GuildID:         strings.TrimSpace(guildID),
-					CreatedBy:       strings.TrimSpace(createdBy),
-					CreatedByID:     createdByID,
+					CreatedBy:       firstNonEmpty(actor.RequesterName, actor.RequesterID, strings.TrimSpace(createdBy)),
+					CreatedByID:     actor.RequesterID,
 				},
 			}
 			if err := validatePendingAction(action); err != nil {
@@ -639,6 +645,13 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if botToolsWriteDisabled() {
 				return botToolsWriteDisabledResult(), nil
 			}
+			actor, err := authenticatedScheduleActorFor("scheduled task update")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if !actor.CanManageChannel {
+				return mcp.NewToolResultError("scheduled task update requires Discord channel management permission"), nil
+			}
 			jobID, _ := req.RequireString("job_id")
 			channelID, _ := req.RequireString("channel_id")
 			ownerChannelID, err := cronOwnerChannelID(channelID)
@@ -674,7 +687,14 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				}
 				update.Enabled = &v
 			}
-			action := pendingAction{Action: "update", JobID: strings.TrimSpace(jobID), ContextChannelID: ownerChannelID, Update: update}
+			action := pendingAction{
+				Action:           "update",
+				JobID:            strings.TrimSpace(jobID),
+				ContextChannelID: ownerChannelID,
+				Update:           update,
+				ActorID:          actor.RequesterID,
+				CanManageChannel: actor.CanManageChannel,
+			}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -694,12 +714,16 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			mcp.WithOpenWorldHintAnnotation(false),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			actor, err := authenticatedScheduleActorFor("scheduled task listing")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			channelID, _ := req.RequireString("channel_id")
 			ownerChannelID, err := cronOwnerChannelID(channelID)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			jobs, err := listCronJobs(dataDir(), ownerChannelID, deliveryChannelID(channelID))
+			jobs, err := listCronJobs(dataDir(), ownerChannelID, deliveryChannelID(channelID), actor.RequesterID, actor.CanManageChannel)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -880,16 +904,30 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if botToolsWriteDisabled() {
 				return botToolsWriteDisabledResult(), nil
 			}
+			actor, err := authenticatedScheduleActorFor("scheduled task deletion")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			jobID, _ := req.RequireString("job_id")
 			channelID, _ := req.RequireString("channel_id")
 			ownerChannelID, err := cronOwnerChannelID(channelID)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			contextTargetID := deliveryChannelID(channelID)
+			job, err := readCronJob(dataDir(), strings.TrimSpace(jobID))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if err := authorizeScheduledJobMutation(job, ownerChannelID, contextTargetID, actor); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			action := pendingAction{
 				Action:           "delete",
 				JobID:            strings.TrimSpace(jobID),
-				ContextChannelID: ownerChannelID,
+				ContextChannelID: contextTargetID,
+				ActorID:          actor.RequesterID,
+				CanManageChannel: actor.CanManageChannel,
 			}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -1932,6 +1970,37 @@ func auditToolTargetID(requested string) (string, error) {
 	return requested, nil
 }
 
+func authenticatedScheduleActorFor(action string) (targetState, error) {
+	return authenticatedReminderActorFor(action)
+}
+
+func authorizeScheduledJobMutation(job *heartbeat.CronJob, ownerChannelID, targetChannelID string, actor targetState) error {
+	if job == nil {
+		return heartbeat.ErrCronMutationNotFound
+	}
+	if strings.TrimSpace(job.OwnerChannelID) != strings.TrimSpace(ownerChannelID) {
+		return heartbeat.ErrCronMutationWrongTarget
+	}
+	targetChannelID = strings.TrimSpace(targetChannelID)
+	if job.OneShot && targetChannelID != strings.TrimSpace(ownerChannelID) &&
+		targetChannelID != strings.TrimSpace(job.TargetChannelID) {
+		return heartbeat.ErrCronMutationWrongTarget
+	}
+	actorID := strings.TrimSpace(actor.RequesterID)
+	if actorID == "" {
+		return heartbeat.ErrCronMutationForbidden
+	}
+	if job.OneShot {
+		creatorID := strings.TrimSpace(job.CreatedByID)
+		if !actor.CanManageChannel && (creatorID == "" || creatorID != actorID) {
+			return heartbeat.ErrCronMutationForbidden
+		}
+	} else if !actor.CanManageChannel {
+		return heartbeat.ErrCronMutationForbidden
+	}
+	return nil
+}
+
 func authenticatedReminderCreateActor() (targetState, error) {
 	return authenticatedReminderActorFor("reminder creation")
 }
@@ -2571,12 +2640,12 @@ func validatePendingAction(action pendingAction) error {
 			return fmt.Errorf("invalid reminder next_run: %w", err)
 		}
 	case "delete":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" {
-			return fmt.Errorf("delete action requires job_id and channel_id")
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" || strings.TrimSpace(action.ActorID) == "" {
+			return fmt.Errorf("delete action requires job_id, channel_id, and authenticated actor_id")
 		}
 	case "update":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" {
-			return fmt.Errorf("update action requires job_id and channel_id")
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" || strings.TrimSpace(action.ActorID) == "" || !action.CanManageChannel {
+			return fmt.Errorf("update action requires job_id, channel_id, and an authenticated channel manager")
 		}
 		if action.Update == nil {
 			return fmt.Errorf("update action requires at least one update field")
@@ -2624,6 +2693,27 @@ func reminderName(content string) string {
 	return "Reminder: " + string(rs)
 }
 
+func normalizeStoredCronJob(job *heartbeat.CronJob, metadata map[string]channelmeta.Entry) {
+	if job == nil {
+		return
+	}
+	job.OwnerChannelID = strings.TrimSpace(job.OwnerChannelID)
+	job.TargetChannelID = strings.TrimSpace(job.TargetChannelID)
+	if job.TargetChannelID == "" {
+		job.TargetChannelID = job.OwnerChannelID
+	}
+	if job.OwnerChannelID == "" {
+		job.OwnerChannelID = job.TargetChannelID
+		if job.OneShot {
+			if entry, ok := metadata[job.TargetChannelID]; ok {
+				if parentID := strings.TrimSpace(entry.ParentChannelID); parentID != "" {
+					job.OwnerChannelID = parentID
+				}
+			}
+		}
+	}
+}
+
 func readCronJob(root, jobID string) (*heartbeat.CronJob, error) {
 	data, err := os.ReadFile(filepath.Join(root, "cron", "cron.json"))
 	if os.IsNotExist(err) {
@@ -2642,23 +2732,31 @@ func readCronJob(root, jobID string) (*heartbeat.CronJob, error) {
 	if !ok || job == nil {
 		return nil, heartbeat.ErrReminderNotFound
 	}
+	metadata, err := channelmeta.Read(root)
+	if err != nil {
+		return nil, fmt.Errorf("scheduled job metadata could not be read; check bot logs")
+	}
 	copy := *job
+	normalizeStoredCronJob(&copy, metadata)
 	return &copy, nil
 }
 
 type cronJobEntry struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Schedule      string `json:"schedule,omitempty"`
-	ScheduleHuman string `json:"schedule_human,omitempty"`
-	Prompt        string `json:"prompt"`
-	Enabled       bool   `json:"enabled"`
-	OneShot       bool   `json:"one_shot"`
-	LastRun       string `json:"last_run,omitempty"`
-	NextRun       string `json:"next_run,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Schedule        string `json:"schedule,omitempty"`
+	ScheduleHuman   string `json:"schedule_human,omitempty"`
+	Prompt          string `json:"prompt"`
+	Enabled         bool   `json:"enabled"`
+	OneShot         bool   `json:"one_shot"`
+	LastRun         string `json:"last_run,omitempty"`
+	NextRun         string `json:"next_run,omitempty"`
+	TargetChannelID string `json:"target_channel_id"`
+	TargetType      string `json:"target_type,omitempty"`
+	TargetName      string `json:"target_name,omitempty"`
 }
 
-func listCronJobs(root, ownerChannelID, targetChannelID string) ([]cronJobEntry, error) {
+func listCronJobs(root, ownerChannelID, targetChannelID, actorID string, canManage bool) ([]cronJobEntry, error) {
 	path := filepath.Join(root, "cron", "cron.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -2668,31 +2766,36 @@ func listCronJobs(root, ownerChannelID, targetChannelID string) ([]cronJobEntry,
 		log.Printf("[bot-tools] list scheduled jobs failed: %v", err)
 		return nil, fmt.Errorf("scheduled jobs could not be listed; check bot logs")
 	}
-	var jobs map[string]struct {
-		ID            string `json:"id"`
-		Name          string `json:"name"`
-		ChannelID     string `json:"channel_id"`
-		Schedule      string `json:"schedule"`
-		ScheduleHuman string `json:"schedule_human"`
-		Prompt        string `json:"prompt"`
-		Enabled       bool   `json:"enabled"`
-		OneShot       bool   `json:"one_shot"`
-		LastRun       string `json:"last_run"`
-		NextRun       string `json:"next_run"`
-	}
+	var jobs map[string]*heartbeat.CronJob
 	if err := json.Unmarshal(data, &jobs); err != nil {
 		log.Printf("[bot-tools] parse scheduled jobs for list failed: %v", err)
 		return nil, fmt.Errorf("scheduled jobs could not be listed; check bot logs")
 	}
+	metadata, err := channelmeta.Read(root)
+	if err != nil {
+		return nil, fmt.Errorf("scheduled job metadata could not be read; check bot logs")
+	}
+	ownerChannelID = strings.TrimSpace(ownerChannelID)
+	targetChannelID = strings.TrimSpace(targetChannelID)
+	actorID = strings.TrimSpace(actorID)
 	var out []cronJobEntry
 	for _, j := range jobs {
-		if (j.OneShot && j.ChannelID != targetChannelID) || (!j.OneShot && j.ChannelID != ownerChannelID) {
+		normalizeStoredCronJob(j, metadata)
+		if j == nil || j.OwnerChannelID != ownerChannelID {
 			continue
 		}
+		if ownerChannelID != targetChannelID && j.OneShot && j.TargetChannelID != targetChannelID {
+			continue
+		}
+		if !canManage && (!j.OneShot || actorID == "" || strings.TrimSpace(j.CreatedByID) != actorID) {
+			continue
+		}
+		targetMeta := metadata[j.TargetChannelID]
 		out = append(out, cronJobEntry{
 			ID: j.ID, Name: j.Name, Schedule: j.Schedule, ScheduleHuman: j.ScheduleHuman,
 			Prompt: j.Prompt, Enabled: j.Enabled, OneShot: j.OneShot,
-			LastRun: j.LastRun, NextRun: j.NextRun,
+			LastRun: j.LastRun, NextRun: j.NextRun, TargetChannelID: j.TargetChannelID,
+			TargetType: strings.TrimSpace(targetMeta.Type), TargetName: strings.TrimSpace(targetMeta.Name),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

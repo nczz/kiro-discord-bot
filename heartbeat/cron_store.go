@@ -82,6 +82,11 @@ var (
 	ErrReminderRunning         = errors.New("reminder is already running")
 	ErrReminderTimePast        = errors.New("enabled reminder time must be in the future")
 	ErrReminderInvalid         = errors.New("invalid reminder update")
+	ErrCronMutationNotFound    = errors.New("scheduled job not found")
+	ErrCronMutationWrongTarget = errors.New("scheduled job belongs to a different channel scope")
+	ErrCronMutationForbidden   = errors.New("scheduled job mutation requires its creator or a channel manager")
+	ErrCronMutationRunning     = errors.New("scheduled job is already running")
+	ErrCronMutationOneShot     = errors.New("operation is not supported for one-time reminders")
 )
 
 // ValidateCronUpdate validates the shape and values of a partial cron update.
@@ -690,9 +695,16 @@ func normalizePendingJob(job *PendingJob) {
 	}
 }
 
+// PendingMutationHandlers route authenticated queued mutations through CronTask.
+type PendingMutationHandlers struct {
+	UpdateReminder func(ReminderUpdateRequest) (*CronJob, error)
+	UpdateCron     func(JobMutationRequest, CronUpdate) (*CronJob, error)
+	DeleteJob      func(JobMutationRequest) (*CronJob, error)
+}
+
 // IngestPending scans the pending directory, processes actions, and removes files.
 // Returns job IDs whose next_run must be recalculated by CronTask.
-func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*CronJob, error)) []string {
+func (s *CronStore) IngestPending(handlers *PendingMutationHandlers) []string {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	dir := filepath.Join(filepath.Dir(s.path), "pending")
@@ -828,11 +840,30 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				os.Remove(path)
 				continue
 			}
-			if err := s.Remove(action.JobID); err != nil {
+			if handlers != nil && handlers.DeleteJob != nil {
+				contextOwnerID := action.ContextChannelID
+				if existing.OneShot && action.ContextChannelID == existing.TargetChannelID {
+					contextOwnerID = existing.OwnerChannelID
+				}
+				_, err := handlers.DeleteJob(JobMutationRequest{
+					JobID:                 action.JobID,
+					ContextOwnerChannelID: contextOwnerID,
+					ContextTargetID:       action.ContextChannelID,
+					ActorID:               action.ActorID,
+					CanManageChannel:      action.CanManageChannel,
+				})
+				if err != nil {
+					log.Printf("[cron-ingest] delete job %s: %v", action.JobID, err)
+					if permanentCronMutationError(err) {
+						os.Remove(path)
+					}
+					continue
+				}
+			} else if err := s.Remove(action.JobID); err != nil {
 				log.Printf("[cron-ingest] remove job %s: %v", action.JobID, err)
-			} else {
-				log.Printf("[cron-ingest] deleted job %s", action.JobID)
+				continue
 			}
+			log.Printf("[cron-ingest] deleted job %s", action.JobID)
 		case "update":
 			action.JobID = strings.TrimSpace(action.JobID)
 			action.ContextChannelID = strings.TrimSpace(action.ContextChannelID)
@@ -852,18 +883,36 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				os.Remove(path)
 				continue
 			}
-			recalc, err := ApplyCronUpdate(existing, *action.Update)
-			if err != nil {
-				log.Printf("[cron-ingest] %s: update job %s: %v", entry.Name(), action.JobID, err)
-				os.Remove(path)
-				continue
-			}
-			if err := s.Update(existing); err != nil {
-				log.Printf("[cron-ingest] update job %s: %v", action.JobID, err)
-				continue
-			}
-			if recalc {
-				recalcIDs = append(recalcIDs, existing.ID)
+			if handlers != nil && handlers.UpdateCron != nil {
+				updated, err := handlers.UpdateCron(JobMutationRequest{
+					JobID:                 action.JobID,
+					ContextOwnerChannelID: action.ContextChannelID,
+					ContextTargetID:       action.ContextChannelID,
+					ActorID:               action.ActorID,
+					CanManageChannel:      action.CanManageChannel,
+				}, *action.Update)
+				if err != nil {
+					log.Printf("[cron-ingest] %s: update job %s: %v", entry.Name(), action.JobID, err)
+					if permanentCronMutationError(err) {
+						os.Remove(path)
+					}
+					continue
+				}
+				existing = updated
+			} else {
+				recalc, err := ApplyCronUpdate(existing, *action.Update)
+				if err != nil {
+					log.Printf("[cron-ingest] %s: update job %s: %v", entry.Name(), action.JobID, err)
+					os.Remove(path)
+					continue
+				}
+				if err := s.Update(existing); err != nil {
+					log.Printf("[cron-ingest] update job %s: %v", action.JobID, err)
+					continue
+				}
+				if recalc {
+					recalcIDs = append(recalcIDs, existing.ID)
+				}
 			}
 			log.Printf("[cron-ingest] updated job %s", existing.ID)
 		case "update_reminder":
@@ -875,12 +924,12 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 				os.Remove(path)
 				continue
 			}
-			if updateReminder == nil {
+			if handlers == nil || handlers.UpdateReminder == nil {
 				log.Printf("[cron-ingest] %s: update_reminder handler is unavailable", entry.Name())
 				os.Remove(path)
 				continue
 			}
-			_, err := updateReminder(ReminderUpdateRequest{
+			_, err := handlers.UpdateReminder(ReminderUpdateRequest{
 				JobID:            action.JobID,
 				ContextChannelID: action.ContextChannelID,
 				ActorID:          action.ActorID,
@@ -901,6 +950,13 @@ func (s *CronStore) IngestPending(updateReminder func(ReminderUpdateRequest) (*C
 		os.Remove(path)
 	}
 	return recalcIDs
+}
+
+func permanentCronMutationError(err error) bool {
+	return errors.Is(err, ErrCronMutationNotFound) ||
+		errors.Is(err, ErrCronMutationWrongTarget) ||
+		errors.Is(err, ErrCronMutationForbidden) ||
+		errors.Is(err, ErrCronMutationOneShot)
 }
 
 func permanentReminderUpdateError(err error) bool {

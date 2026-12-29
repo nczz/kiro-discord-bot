@@ -15,7 +15,11 @@ func (b *Bot) cmdWebShareCronList(ctx cmdCtx) {
 		ctx.reply(L.Get("cron.list.empty"))
 		return
 	}
-	jobs := b.cronStore.ListForTarget(ctx.channelID, ctx.targetID)
+	jobs := cronJobsVisibleToActor(
+		b.cronStore.ListForTarget(ctx.channelID, ctx.targetID),
+		ctx.userID,
+		b.userCanManageAuditTarget(b.discord, ctx.userID, ctx.channelID),
+	)
 	if len(jobs) == 0 {
 		ctx.reply(L.Get("cron.list.empty"))
 		return
@@ -30,7 +34,8 @@ func (b *Bot) cmdWebShareCronList(ctx cmdCtx) {
 		if job.OneShot {
 			status = "one-shot"
 		}
-		sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n   Prompt: %s\n", i+1, status, job.Name, job.ScheduleHuman, truncate(job.Prompt, 80)))
+		sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n   %s: <#%s>\n   Prompt: %s\n",
+			i+1, status, job.Name, job.ScheduleHuman, L.Get("cron.list.target"), job.TargetChannelID, truncate(job.Prompt, 80)))
 	}
 	ctx.reply(sb.String())
 }
@@ -54,10 +59,18 @@ func (b *Bot) cmdWebShareCronRun(ctx cmdCtx) {
 		ctx.reply(L.Getf("cron.not_found", name))
 		return
 	}
+	job, err := b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
+		JobID:                 job.ID,
+		ContextOwnerChannelID: ctx.channelID,
+		ContextTargetID:       ctx.targetID,
+		ActorID:               ctx.userID,
+		CanManageChannel:      b.userCanManageAuditTarget(b.discord, ctx.userID, ctx.channelID),
+	})
+	if err != nil {
+		ctx.reply(cronMutationErrorMessage(err))
+		return
+	}
 	ctx.reply(L.Getf("cron.running", job.Name))
-	job.RunOnce = true
-	_ = b.cronStore.Update(job)
-	b.cronTask.RunNow(job.ID)
 }
 
 func (b *Bot) cmdWebShareRemind(ctx cmdCtx) {

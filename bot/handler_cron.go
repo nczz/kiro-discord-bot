@@ -141,9 +141,9 @@ func (b *Bot) handleCronModalSubmit(ds *discordgo.Session, i *discordgo.Interact
 
 // handleCronEditSubmit processes the edit modal form submission.
 func (b *Bot) handleCronEditSubmit(ds *discordgo.Session, i *discordgo.InteractionCreate, jobID string) {
-	job, ok := b.cronStore.Get(jobID)
-	if !ok {
-		respondInteraction(ds, i, L.Get("cron.not_found"))
+	job, err := b.cronTask.AuthorizeJobMutation(b.cronInteractionMutationRequest(ds, i, jobID))
+	if err != nil {
+		respondInteraction(ds, i, cronMutationErrorMessage(err))
 		return
 	}
 	if !b.manager.ChannelInitialized(job.OwnerChannelID) {
@@ -170,22 +170,23 @@ func (b *Bot) handleCronEditSubmit(ds *discordgo.Session, i *discordgo.Interacti
 	scheduleInput := fields["cron_schedule"]
 	name := fields["cron_name"]
 	prompt := fields["cron_prompt"]
-	recalc, err := heartbeat.ApplyCronUpdate(job, heartbeat.CronUpdate{
-		Name: &name, Schedule: &scheduleInput, Prompt: &prompt,
+	model := fields["cron_model"]
+	job, err = b.cronTask.UpdateCronJob(heartbeat.CronJobUpdateRequest{
+		JobMutationRequest: b.cronInteractionMutationRequest(ds, i, jobID),
+		Update: heartbeat.CronUpdate{
+			Name: &name, Schedule: &scheduleInput, Prompt: &prompt,
+		},
+		Model: &model,
 	})
 	if err != nil {
-		respondInteraction(ds, i, L.Getf("error.parse_schedule", err.Error()))
+		if errors.Is(err, heartbeat.ErrCronMutationForbidden) ||
+			errors.Is(err, heartbeat.ErrCronMutationWrongTarget) ||
+			errors.Is(err, heartbeat.ErrCronMutationRunning) {
+			respondInteraction(ds, i, cronMutationErrorMessage(err))
+		} else {
+			respondInteraction(ds, i, L.Getf("error.parse_schedule", err.Error()))
+		}
 		return
-	}
-	job.CWD = ""
-	job.Model = fields["cron_model"]
-
-	if err := b.cronStore.Update(job); err != nil {
-		respondInteraction(ds, i, L.Getf("error.save_failed", err.Error()))
-		return
-	}
-	if recalc {
-		b.cronTask.RecalcNextRun(job)
 	}
 
 	respondInteraction(ds, i, L.Getf("cron.updated",
@@ -236,6 +237,52 @@ func (b *Bot) updateReminderFromInteraction(ds *discordgo.Session, i *discordgo.
 	})
 }
 
+func (b *Bot) cronInteractionMutationRequest(ds *discordgo.Session, i *discordgo.InteractionCreate, jobID string) heartbeat.JobMutationRequest {
+	userID, _ := interactionUser(i)
+	ownerID := i.ChannelID
+	if parentID := resolveThreadParent(ds, i.ChannelID); parentID != "" {
+		ownerID = parentID
+	}
+	return heartbeat.JobMutationRequest{
+		JobID:                 jobID,
+		ContextOwnerChannelID: ownerID,
+		ContextTargetID:       i.ChannelID,
+		ActorID:               userID,
+		CanManageChannel:      b.userCanManageAuditTarget(ds, userID, ownerID),
+	}
+}
+
+func cronMutationErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, heartbeat.ErrCronMutationNotFound):
+		return L.Get("cron.mutation.not_found")
+	case errors.Is(err, heartbeat.ErrCronMutationForbidden):
+		return L.Get("cron.mutation.forbidden")
+	case errors.Is(err, heartbeat.ErrCronMutationWrongTarget):
+		return L.Get("cron.mutation.invalid_target")
+	case errors.Is(err, heartbeat.ErrCronMutationRunning):
+		return L.Get("cron.mutation.running")
+	case errors.Is(err, heartbeat.ErrCronMutationOneShot):
+		return L.Get("cron.one_shot_action_unsupported")
+	default:
+		return L.Get("cron.mutation.failed")
+	}
+}
+
+func cronJobsVisibleToActor(jobs []*heartbeat.CronJob, actorID string, canManage bool) []*heartbeat.CronJob {
+	if canManage {
+		return jobs
+	}
+	actorID = strings.TrimSpace(actorID)
+	visible := make([]*heartbeat.CronJob, 0, len(jobs))
+	for _, job := range jobs {
+		if job != nil && job.OneShot && actorID != "" && strings.TrimSpace(job.CreatedByID) == actorID {
+			visible = append(visible, job)
+		}
+	}
+	return visible
+}
+
 func reminderUpdateErrorMessage(err error) string {
 	switch {
 	case errors.Is(err, heartbeat.ErrReminderNotFound):
@@ -264,7 +311,12 @@ func (b *Bot) handleCronList(ds *discordgo.Session, i *discordgo.InteractionCrea
 	visibilityMetadata := commandVisibilityMetadata(visibility)
 	b.recordInteractionResponseDelivery(auditCtx, command, "deferred", "", discordgo.InteractionResponseDeferredChannelMessageWithSource, visibilityMetadata, err)
 
-	jobs := b.cronStore.ListByOwner(i.ChannelID)
+	canManage := b.userCanManageAuditTarget(ds, auditCtx.userID, auditCtx.channelID)
+	jobs := cronJobsVisibleToActor(
+		b.cronStore.ListForTarget(auditCtx.channelID, auditCtx.targetID),
+		auditCtx.userID,
+		canManage,
+	)
 	if len(jobs) == 0 {
 		b.followupInteractionForCommand(ds, i, auditCtx, command, L.Get("cron.list.empty"), nil)
 		return
@@ -300,9 +352,9 @@ func (b *Bot) handleCronButton(ds *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
-	job, ok := b.cronStore.Get(jobID)
-	if !ok {
-		respondInteraction(ds, i, L.Get("cron.not_found"))
+	job, err := b.cronTask.AuthorizeJobMutation(b.cronInteractionMutationRequest(ds, i, jobID))
+	if err != nil {
+		respondInteraction(ds, i, cronMutationErrorMessage(err))
 		return
 	}
 	if oneShotCronActionUnsupported(job, action) {
@@ -312,52 +364,48 @@ func (b *Bot) handleCronButton(ds *discordgo.Session, i *discordgo.InteractionCr
 
 	switch action {
 	case "pause":
-		if job.OneShot {
-			enabled := false
-			updated, err := b.updateReminderFromInteraction(ds, i, job, heartbeat.ReminderUpdate{Enabled: &enabled})
-			if err != nil {
-				respondInteraction(ds, i, reminderUpdateErrorMessage(err))
-				return
-			}
-			b.updateCronCard(ds, i, updated, L.Getf("cron.paused", updated.Name))
+		updated, err := b.cronTask.SetJobEnabled(b.cronInteractionMutationRequest(ds, i, jobID), false)
+		if err != nil {
+			respondInteraction(ds, i, cronMutationErrorMessage(err))
 			return
 		}
-		job.Enabled = false
-		_ = b.cronStore.Update(job)
-		b.updateCronCard(ds, i, job, L.Getf("cron.paused", job.Name))
+		b.updateCronCard(ds, i, updated, L.Getf("cron.paused", updated.Name))
 	case "resume":
 		if (!job.OneShot || job.UseAgent) && !b.manager.ChannelInitialized(job.OwnerChannelID) {
 			respondInteraction(ds, i, L.Getf("setup.required.command", "/cron"))
 			return
 		}
-		if job.OneShot {
-			enabled := true
-			updated, err := b.updateReminderFromInteraction(ds, i, job, heartbeat.ReminderUpdate{Enabled: &enabled})
-			if err != nil {
+		updated, err := b.cronTask.SetJobEnabled(b.cronInteractionMutationRequest(ds, i, jobID), true)
+		if err != nil {
+			if job.OneShot && errors.Is(err, heartbeat.ErrReminderTimePast) {
 				respondInteraction(ds, i, reminderUpdateErrorMessage(err))
-				return
+			} else {
+				respondInteraction(ds, i, cronMutationErrorMessage(err))
 			}
-			b.updateCronCard(ds, i, updated, L.Getf("cron.resumed", updated.Name))
 			return
 		}
-		job.Enabled = true
-		_ = b.cronStore.Update(job)
-		b.updateCronCard(ds, i, job, L.Getf("cron.resumed", job.Name))
+		b.updateCronCard(ds, i, updated, L.Getf("cron.resumed", updated.Name))
 	case "run":
 		if !b.manager.ChannelInitialized(job.OwnerChannelID) {
 			respondInteraction(ds, i, L.Getf("setup.required.command", "/cron-run"))
 			return
 		}
-		job.RunOnce = true
-		_ = b.cronStore.Update(job)
-		b.cronTask.RunNow(job.ID)
-		b.updateCronCard(ds, i, job, L.Getf("cron.running", job.Name))
+		updated, err := b.cronTask.RunJobNow(b.cronInteractionMutationRequest(ds, i, jobID))
+		if err != nil {
+			respondInteraction(ds, i, cronMutationErrorMessage(err))
+			return
+		}
+		b.updateCronCard(ds, i, updated, L.Getf("cron.running", updated.Name))
 	case "delete":
-		_ = b.cronStore.Remove(jobID)
+		deleted, err := b.cronTask.DeleteJob(b.cronInteractionMutationRequest(ds, i, jobID))
+		if err != nil {
+			respondInteraction(ds, i, cronMutationErrorMessage(err))
+			return
+		}
 		if err := ds.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseUpdateMessage,
 			Data: &discordgo.InteractionResponseData{
-				Content:         secrets.RedactEnv(L.Getf("cron.deleted", job.Name)),
+				Content:         secrets.RedactEnv(L.Getf("cron.deleted", deleted.Name)),
 				Components:      []discordgo.MessageComponent{},
 				AllowedMentions: &discordgo.MessageAllowedMentions{},
 			},
@@ -471,11 +519,12 @@ func buildCronCard(job *heartbeat.CronJob, loc *time.Location) (string, []discor
 	}
 
 	var content string
+	target := "<#" + job.TargetChannelID + ">"
 	if job.OneShot {
-		content = L.Getf("cron.list.reminder_item", status, job.Name, nextRun, lastRun, truncate(job.Prompt, 100))
+		content = L.Getf("cron.list.reminder_item", status, job.Name, nextRun, lastRun, target, truncate(job.Prompt, 100))
 	} else {
 		schedDesc := "`" + job.Schedule + "` " + heartbeat.DescribeSchedule(job.Schedule)
-		content = L.Getf("cron.list.item", status, job.Name, schedDesc, lastRun, nextRun, truncate(job.Prompt, 100))
+		content = L.Getf("cron.list.item", status, job.Name, schedDesc, lastRun, nextRun, target, truncate(job.Prompt, 100))
 	}
 
 	var buttons []discordgo.MessageComponent
@@ -522,15 +571,17 @@ func (b *Bot) updateCronCard(ds *discordgo.Session, i *discordgo.InteractionCrea
 // handleCronRun handles /cron-run <name>
 func (b *Bot) handleCronRun(ds *discordgo.Session, i *discordgo.InteractionCreate, auditCtx cmdCtx, name string) {
 	const command = "cron-run"
-	job, ok := b.cronStore.FindByOwnerAndName(i.ChannelID, name)
+	job, ok := b.cronStore.FindByOwnerAndName(auditCtx.channelID, name)
 	if !ok {
 		b.respondInteractionForCommand(ds, i, auditCtx, command, L.Getf("cron.not_found", name), nil)
 		return
 	}
+	job, err := b.cronTask.RunJobNow(b.cronInteractionMutationRequest(ds, i, job.ID))
+	if err != nil {
+		b.respondInteractionForCommand(ds, i, auditCtx, command, cronMutationErrorMessage(err), nil)
+		return
+	}
 	b.respondInteractionForCommand(ds, i, auditCtx, command, L.Getf("cron.running", job.Name), nil)
-	job.RunOnce = true
-	_ = b.cronStore.Update(job)
-	b.cronTask.RunNow(job.ID)
 }
 
 func (b *Bot) respondInteractionForCommand(ds *discordgo.Session, i *discordgo.InteractionCreate, auditCtx cmdCtx, command, msg string, metadata map[string]any) {
@@ -586,12 +637,17 @@ func truncate(s string, n int) string {
 }
 
 // handleCronTextCommand handles !cron text commands.
-func (b *Bot) handleCronTextCommand(ds *discordgo.Session, channelID, guildID, userID, content string) {
+func (b *Bot) handleCronTextCommand(ds *discordgo.Session, ctx cmdCtx, content string) {
 	switch {
 	case content == "!cron list":
-		jobs := b.cronStore.ListByOwner(channelID)
+		canManage := b.userCanManageAuditTarget(ds, ctx.userID, ctx.channelID)
+		jobs := cronJobsVisibleToActor(
+			b.cronStore.ListForTarget(ctx.channelID, ctx.targetID),
+			ctx.userID,
+			canManage,
+		)
 		if len(jobs) == 0 {
-			sendChannelMessage(ds, channelID, L.Get("cron.list.empty"))
+			ctx.sendReply(L.Get("cron.list.empty"))
 			return
 		}
 		var sb strings.Builder
@@ -604,29 +660,41 @@ func (b *Bot) handleCronTextCommand(ds *discordgo.Session, channelID, guildID, u
 			if job.OneShot {
 				status = "🔔"
 			}
-			sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n   Prompt: %s\n",
-				i+1, status, job.Name, job.ScheduleHuman, truncate(job.Prompt, 80)))
+			sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n   %s: <#%s>\n   Prompt: %s\n",
+				i+1, status, job.Name, job.ScheduleHuman, L.Get("cron.list.target"), job.TargetChannelID, truncate(job.Prompt, 80)))
 		}
-		sendChannelMessage(ds, channelID, sb.String())
+		ctx.sendReply(sb.String())
 
 	case strings.HasPrefix(content, "!cron run "):
-		if !b.manager.ChannelInitialized(channelID) {
-			sendChannelMessage(ds, channelID, L.Getf("setup.required.command", "!cron run"))
+		if ctx.inThread {
+			ctx.sendReply(L.Get("error.channel_only"))
+			return
+		}
+		if !b.manager.ChannelInitialized(ctx.channelID) {
+			ctx.sendReply(L.Getf("setup.required.command", "!cron run"))
 			return
 		}
 		name := strings.TrimSpace(strings.TrimPrefix(content, "!cron run "))
-		job, ok := b.cronStore.FindByOwnerAndName(channelID, name)
+		job, ok := b.cronStore.FindByOwnerAndName(ctx.channelID, name)
 		if !ok {
-			sendChannelMessage(ds, channelID, L.Getf("cron.not_found", name))
+			ctx.sendReply(L.Getf("cron.not_found", name))
 			return
 		}
-		sendChannelMessage(ds, channelID, L.Getf("cron.running", job.Name))
-		job.RunOnce = true
-		_ = b.cronStore.Update(job)
-		b.cronTask.RunNow(job.ID)
+		job, err := b.cronTask.RunJobNow(heartbeat.JobMutationRequest{
+			JobID:                 job.ID,
+			ContextOwnerChannelID: ctx.channelID,
+			ContextTargetID:       ctx.targetID,
+			ActorID:               ctx.userID,
+			CanManageChannel:      b.userCanManageAuditTarget(ds, ctx.userID, ctx.channelID),
+		})
+		if err != nil {
+			ctx.sendReply(cronMutationErrorMessage(err))
+			return
+		}
+		ctx.sendReply(L.Getf("cron.running", job.Name))
 
 	default:
-		sendChannelMessage(ds, channelID, L.Get("cron.usage"))
+		ctx.sendReply(L.Get("cron.usage"))
 	}
 }
 
@@ -680,7 +748,7 @@ func (b *Bot) handleRemind(ds *discordgo.Session, i *discordgo.InteractionCreate
 }
 
 // handleRemindText handles !remind text command.
-func (b *Bot) handleRemindText(ds *discordgo.Session, channelID, guildID, userID, username, content string) {
+func (b *Bot) handleRemindText(ds *discordgo.Session, ctx cmdCtx, content string) {
 	// Parse: !remind <time> <content>
 	// Check for --agent flag
 	useAgent := false
@@ -688,15 +756,15 @@ func (b *Bot) handleRemindText(ds *discordgo.Session, channelID, guildID, userID
 		useAgent = true
 		content = strings.TrimPrefix(content, "--agent ")
 	}
-	if useAgent && !b.manager.ChannelInitialized(channelID) {
-		sendChannelMessage(ds, channelID, L.Getf("setup.required.command", "!remind --agent"))
+	if useAgent && !b.manager.ChannelInitialized(ctx.channelID) {
+		ctx.sendReply(L.Getf("setup.required.command", "!remind --agent"))
 		return
 	}
 
 	// Find first space after time portion
 	parts := strings.SplitN(content, " ", 2)
 	if len(parts) < 2 {
-		sendChannelMessage(ds, channelID, L.Get("remind.usage"))
+		ctx.sendReply(L.Get("remind.usage"))
 		return
 	}
 
@@ -723,32 +791,32 @@ func (b *Bot) handleRemindText(ds *discordgo.Session, channelID, guildID, userID
 		}
 	}
 	if !found || prompt == "" {
-		sendChannelMessage(ds, channelID, L.Get("error.parse_time_or_empty"))
+		ctx.sendReply(L.Get("error.parse_time_or_empty"))
 		return
 	}
 
 	job := &heartbeat.CronJob{
 		Name:            L.Getf("remind.name_prefix", truncate(prompt, 30)),
-		OwnerChannelID:  channelID,
-		TargetChannelID: channelID,
-		GuildID:         guildID,
+		OwnerChannelID:  ctx.channelID,
+		TargetChannelID: ctx.targetID,
+		GuildID:         ctx.guildID,
 		Prompt:          prompt,
 		OneShot:         true,
 		UseAgent:        useAgent,
-		MentionID:       userID,
+		MentionID:       ctx.userID,
 		Enabled:         true,
-		CreatedBy:       username,
-		CreatedByID:     userID,
+		CreatedBy:       ctx.username,
+		CreatedByID:     ctx.userID,
 		NextRun:         target.Format(time.RFC3339),
 		ScheduleHuman:   timeStr,
 		HistoryLimit:    0,
 	}
 	if err := b.cronStore.Add(job); err != nil {
-		sendChannelMessage(ds, channelID, L.Getf("error.save_failed", err.Error()))
+		ctx.sendReply(L.Getf("error.save_failed", err.Error()))
 		return
 	}
 
-	sendChannelMessage(ds, channelID, L.Getf("remind.created",
+	ctx.sendReply(L.Getf("remind.created",
 		target.Format("2006/01/02 15:04"), prompt))
 }
 

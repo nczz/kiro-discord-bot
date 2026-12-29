@@ -862,6 +862,8 @@ func TestCronTaskRunIngestsPendingUpdateAndRecalculatesChangedSchedule(t *testin
 		JobID:            "job-1",
 		ContextChannelID: "channel-1",
 		Update:           &CronUpdate{Schedule: &newSchedule},
+		ActorID:          "manager-1",
+		CanManageChannel: true,
 	})
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "Asia/Taipei", "guild-1", 5)
 
@@ -1169,6 +1171,92 @@ func TestCronTaskUpdateReminderEnforcesOwnerTargetAndRunning(t *testing.T) {
 	}
 }
 
+func TestCronTaskJobMutationAuthorizationScopes(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reminder := &CronJob{
+		ID: "reminder-1", Name: "Mine", OwnerChannelID: "channel-1", TargetChannelID: "thread-1",
+		OneShot: true, Enabled: true, CreatedByID: "user-1",
+		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
+	}
+	recurring := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "run", Enabled: true, CreatedByID: "user-1",
+	}
+	for _, job := range []*CronJob{reminder, recurring} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+
+	creator := JobMutationRequest{
+		JobID: reminder.ID, ContextOwnerChannelID: "channel-1", ContextTargetID: "thread-1", ActorID: "user-1",
+	}
+	if _, err := task.SetJobEnabled(creator, false); err != nil {
+		t.Fatalf("creator paused own reminder: %v", err)
+	}
+	sibling := creator
+	sibling.ContextTargetID = "thread-2"
+	if _, err := task.AuthorizeJobMutation(sibling); !errors.Is(err, ErrCronMutationWrongTarget) {
+		t.Fatalf("sibling-thread authorization error = %v", err)
+	}
+	creator.JobID = recurring.ID
+	creator.ContextTargetID = "channel-1"
+	if _, err := task.SetJobEnabled(creator, false); !errors.Is(err, ErrCronMutationForbidden) {
+		t.Fatalf("ordinary recurring mutation error = %v", err)
+	}
+	creator.CanManageChannel = true
+	if _, err := task.SetJobEnabled(creator, false); err != nil {
+		t.Fatalf("manager paused recurring job: %v", err)
+	}
+}
+
+func TestCronTaskPendingMutationsReauthorizeActor(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", ScheduleHuman: "0 9 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	pendingDir := filepath.Join(dir, "cron", "pending")
+	if err := os.MkdirAll(pendingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	writePendingAction(t, filepath.Join(pendingDir, "unauthorized.json"), PendingAction{
+		Action: "update", JobID: job.ID, ContextChannelID: "channel-1",
+		ActorID: "user-1", Update: &CronUpdate{Enabled: &disabled},
+	})
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+	if err := task.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(job.ID); !got.Enabled {
+		t.Fatalf("unauthorized queued update changed job: %+v", got)
+	}
+
+	writePendingAction(t, filepath.Join(pendingDir, "manager.json"), PendingAction{
+		Action: "update", JobID: job.ID, ContextChannelID: "channel-1",
+		ActorID: "manager-1", CanManageChannel: true, Update: &CronUpdate{Enabled: &disabled},
+	})
+	if err := task.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(job.ID); got.Enabled {
+		t.Fatalf("manager queued update did not change job: %+v", got)
+	}
+}
+
 func TestCronTaskRunIngestsReminderUpdateBeforeDueScan(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewCronStore(dir)
@@ -1233,7 +1321,7 @@ func TestCronStoreIngestPendingRetainsReminderUpdateAfterPersistenceFailure(t *t
 	}
 	task := NewCronTask(store, &fakeCronDeps{}, dir, "Asia/Taipei", "guild-1", 5)
 
-	store.IngestPending(task.UpdateReminder)
+	store.IngestPending(&PendingMutationHandlers{UpdateReminder: task.UpdateReminder})
 
 	if _, err := os.Stat(pendingPath); err != nil {
 		t.Fatalf("transiently failed reminder update should remain queued: %v", err)

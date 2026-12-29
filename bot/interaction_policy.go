@@ -13,7 +13,7 @@ var guildInteractionContexts = []discordgo.InteractionContextType{discordgo.Inte
 
 func commandDefaultMemberPermissions(name string) *int64 {
 	switch name {
-	case "audit", "mcp", "steering", "cwd", "start", "agent", "thinking", "webhook", "webshare", "cron", "cron-list", "cron-run", "cron-prompt", "monitor-list", "monitor-run", "monitor-prompt", "memory", "flashmemory", "clear":
+	case "audit", "mcp", "steering", "cwd", "start", "agent", "thinking", "webhook", "webshare", "cron", "cron-run", "cron-prompt", "monitor-list", "monitor-run", "monitor-prompt", "memory", "flashmemory", "clear":
 		perms := int64(discordgo.PermissionManageChannels)
 		return &perms
 	default:

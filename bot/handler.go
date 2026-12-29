@@ -866,9 +866,9 @@ func (b *Bot) handleMessage(ds *discordgo.Session, m *discordgo.MessageCreate) {
 		ctx.args = strings.TrimSpace(strings.TrimPrefix(content, "!flashmemory"))
 		b.cmdFlashMemory(ctx)
 	case strings.HasPrefix(content, "!cron"):
-		b.handleCronTextCommand(ds, m.ChannelID, m.GuildID, m.Author.ID, content)
+		b.handleCronTextCommand(ds, ctx, content)
 	case strings.HasPrefix(content, "!remind "):
-		b.handleRemindText(ds, m.ChannelID, m.GuildID, m.Author.ID, m.Author.Username, strings.TrimPrefix(content, "!remind "))
+		b.handleRemindText(ds, ctx, strings.TrimPrefix(content, "!remind "))
 	default:
 		b.enqueueChannelPrompt(ds, m, content, selfID, "message")
 	}
@@ -1268,8 +1268,11 @@ func (b *Bot) handleThreadMessage(ds *discordgo.Session, m *discordgo.MessageCre
 		ctx.args = strings.TrimSpace(strings.TrimPrefix(content, "!session"))
 		b.cmdSession(ctx)
 		return
-	case strings.HasPrefix(content, "!cron") || strings.HasPrefix(content, "!remind "):
-		ctx.reply(L.Get("error.channel_only"))
+	case strings.HasPrefix(content, "!cron"):
+		b.handleCronTextCommand(ds, ctx, content)
+		return
+	case strings.HasPrefix(content, "!remind "):
+		b.handleRemindText(ds, ctx, strings.TrimPrefix(content, "!remind "))
 		return
 	case strings.HasPrefix(content, "!memory"):
 		ctx.args = strings.TrimSpace(strings.TrimPrefix(content, "!memory"))

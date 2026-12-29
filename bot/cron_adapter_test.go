@@ -218,6 +218,31 @@ func TestCronAdapterPrepareCronThreadAddsCreatorOnlyForNewThread(t *testing.T) {
 	}
 }
 
+func TestCronAdapterPrepareCronThreadReusesReminderDeliveryThread(t *testing.T) {
+	rt := &recordingDiscordTransport{}
+	ds, err := discordgo.New("Bot test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds.Client = &http.Client{Transport: rt}
+	adapter := &cronAdapter{botNotifier{bot: &Bot{discord: ds}}}
+
+	threadID, created, err := adapter.prepareCronThread(ds, &heartbeat.CronJob{
+		OwnerChannelID:  "channel-1",
+		TargetChannelID: "thread-1",
+	}, "Reminder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || threadID != "thread-1" {
+		t.Fatalf("prepare targeted reminder thread = %q created=%v", threadID, created)
+	}
+	paths, _ := rt.Snapshot()
+	if len(paths) != 0 {
+		t.Fatalf("targeted reminder created a nested thread: %v", paths)
+	}
+}
+
 func TestCronAdapterPrepareCronThreadDoesNotReaddCreatorForExistingThread(t *testing.T) {
 	rt := &recordingDiscordTransport{}
 	ds, err := discordgo.New("Bot test")
@@ -295,17 +320,18 @@ func TestBuildCronCardRendersOneShotReminderWithoutCronControls(t *testing.T) {
 		t.Fatalf("load timezone: %v", err)
 	}
 	job := &heartbeat.CronJob{
-		ID:      "reminder-1",
-		Name:    "North drill reminder",
-		Enabled: true,
-		OneShot: true,
-		Prompt:  "Check mobile network drill",
-		NextRun: "2026-08-13T06:25:00Z",
+		ID:              "reminder-1",
+		Name:            "North drill reminder",
+		TargetChannelID: "thread-1",
+		Enabled:         true,
+		OneShot:         true,
+		Prompt:          "Check mobile network drill",
+		NextRun:         "2026-08-13T06:25:00Z",
 	}
 
 	content, components := buildCronCard(job, loc)
 
-	if !strings.Contains(content, "Reminder time: 08/13 14:25") || strings.Contains(content, "Schedule: ``") {
+	if !strings.Contains(content, "Reminder time: 08/13 14:25") || !strings.Contains(content, "Delivery target: <#thread-1>") || strings.Contains(content, "Schedule: ``") {
 		t.Fatalf("one-shot reminder card should render reminder time without empty cron schedule:\n%s", content)
 	}
 	if len(components) != 1 {
@@ -351,7 +377,7 @@ func TestOneShotReminderEditOpensReminderModal(t *testing.T) {
 	rt := &recordingDiscordTransport{}
 	ds := testPeerPermissionSession(t, nil)
 	ds.Client = &http.Client{Transport: rt}
-	b := &Bot{cronStore: store}
+	b := &Bot{cronStore: store, cronTask: heartbeat.NewCronTask(store, nil, t.TempDir(), "UTC", "guild-1", 5)}
 
 	b.handleCronButton(ds, cronButtonInteraction("cron_edit_"+job.ID))
 
@@ -465,9 +491,11 @@ func TestCronComponentUpdatesSuppressMentionsAndRedactNames(t *testing.T) {
 		}
 	}
 	rt := &recordingDiscordTransport{}
-	ds := testPeerPermissionSession(t, nil)
+	ds := testPeerPermissionSession(t, []*discordgo.PermissionOverwrite{
+		userMemberManageOverwrite("viewer", discordgo.PermissionManageChannels),
+	})
 	ds.Client = &http.Client{Transport: rt}
-	b := &Bot{cronStore: store}
+	b := &Bot{cronStore: store, cronTask: heartbeat.NewCronTask(store, nil, t.TempDir(), "UTC", "guild-1", 5)}
 
 	b.handleCronButton(ds, cronButtonInteraction("cron_pause_job-pause"))
 	b.handleCronButton(ds, cronButtonInteraction("cron_delete_job-delete"))
@@ -480,6 +508,123 @@ func TestCronComponentUpdatesSuppressMentionsAndRedactNames(t *testing.T) {
 		if strings.Contains(body, "cron-secret-value") {
 			t.Fatalf("cron component update leaked env secret: %s", body)
 		}
+	}
+}
+
+func TestCronJobsVisibleToActorHidesRecurringAndOtherCreators(t *testing.T) {
+	jobs := []*heartbeat.CronJob{
+		{ID: "cron", OneShot: false, CreatedByID: "creator"},
+		{ID: "mine", OneShot: true, CreatedByID: "creator"},
+		{ID: "other", OneShot: true, CreatedByID: "other"},
+	}
+	visible := cronJobsVisibleToActor(jobs, "creator", false)
+	if len(visible) != 1 || visible[0].ID != "mine" {
+		t.Fatalf("creator-visible jobs = %+v, want own reminder only", visible)
+	}
+	if managed := cronJobsVisibleToActor(jobs, "manager", true); len(managed) != len(jobs) {
+		t.Fatalf("manager-visible jobs = %+v, want all jobs", managed)
+	}
+}
+
+func TestCronListParentAndThreadScopesOrdinaryCreator(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []*heartbeat.CronJob{
+		{ID: "cron", Name: "Manager cron", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", Schedule: "0 9 * * *", Prompt: "run", Enabled: true},
+		{ID: "mine", Name: "Mine", OwnerChannelID: "channel-1", TargetChannelID: "thread-1", OneShot: true, Prompt: "mine", Enabled: true, CreatedByID: "viewer", NextRun: "2999-01-01T00:00:00Z"},
+		{ID: "sibling", Name: "Sibling", OwnerChannelID: "channel-1", TargetChannelID: "thread-2", OneShot: true, Prompt: "sibling", Enabled: true, CreatedByID: "viewer", NextRun: "2999-01-01T00:00:00Z"},
+		{ID: "other", Name: "Other", OwnerChannelID: "channel-1", TargetChannelID: "thread-1", OneShot: true, Prompt: "other", Enabled: true, CreatedByID: "other", NextRun: "2999-01-01T00:00:00Z"},
+	} {
+		if err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run := func(targetID string, inThread bool) string {
+		rt := &recordingDiscordTransport{}
+		ds := testPeerPermissionSession(t, nil)
+		ds.Client = &http.Client{Transport: rt}
+		interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "cron-list-" + targetID, AppID: "app-1", Token: "token-" + targetID,
+			Type: discordgo.InteractionApplicationCommand, GuildID: "guild-1", ChannelID: targetID,
+			Member: &discordgo.Member{User: &discordgo.User{ID: "viewer", Username: "Viewer"}},
+		}}
+		b := &Bot{cronStore: store}
+		auditCtx := ctxForAudit("channel-1", targetID, inThread, "guild-1", "viewer", "Viewer")
+		b.handleCronList(ds, interaction, auditCtx)
+		_, bodies := waitDiscordRequests(t, rt, 2)
+		return strings.Join(bodies, "\n")
+	}
+
+	parent := run("channel-1", false)
+	if !strings.Contains(parent, "Mine") || !strings.Contains(parent, "Sibling") ||
+		strings.Contains(parent, "Manager cron") || strings.Contains(parent, "Other") {
+		t.Fatalf("ordinary parent list scope:\n%s", parent)
+	}
+	thread := run("thread-1", true)
+	if !strings.Contains(thread, "Mine") || strings.Contains(thread, "Sibling") ||
+		strings.Contains(thread, "Manager cron") || strings.Contains(thread, "Other") {
+		t.Fatalf("ordinary thread list scope:\n%s", thread)
+	}
+}
+
+func TestThreadReminderPersistsParentOwnerAndThreadTarget(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{cronStore: store, cronTimezone: "UTC"}
+	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "remind-thread", AppID: "app-1", Token: "token-remind", Type: discordgo.InteractionApplicationCommand,
+		GuildID: "guild-1", ChannelID: "thread-1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "viewer", Username: "Viewer"}},
+	}}
+	auditCtx := ctxForAudit("channel-1", "thread-1", true, "guild-1", "viewer", "Viewer")
+
+	b.handleRemind(ds, interaction, auditCtx, "2999-01-01 09:00", "check deployment", false)
+
+	jobs := store.All()
+	if len(jobs) != 1 || jobs[0].OwnerChannelID != "channel-1" || jobs[0].TargetChannelID != "thread-1" || jobs[0].CreatedByID != "viewer" {
+		t.Fatalf("thread reminder = %+v", jobs)
+	}
+}
+
+func TestCronRecurringCardMutationReauthorizesManager(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &heartbeat.CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 8 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{cronStore: store, cronTask: heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 5)}
+
+	b.handleCronButton(ds, cronButtonInteraction("cron_pause_"+job.ID))
+
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	if body := bodies[0]; !strings.Contains(body, "Only the reminder creator or a channel manager") {
+		t.Fatalf("unauthorized card response = %s", body)
+	}
+	if got, _ := store.Get(job.ID); !got.Enabled {
+		t.Fatalf("unauthorized card mutation changed job: %+v", got)
 	}
 }
 

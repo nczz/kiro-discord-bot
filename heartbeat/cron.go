@@ -85,12 +85,21 @@ func (c *CronTask) ShouldRun(_ time.Time) bool {
 }
 
 func (c *CronTask) Run() error {
-	// Ingest pending actions from MCP bot-tools.
-	if created := c.store.IngestPending(c.UpdateReminder); len(created) > 0 {
-		for _, id := range created {
-			if job, ok := c.store.Get(id); ok {
-				c.RecalcNextRun(job)
-			}
+	// Keep lifecycle deactivation and pending ingestion on the same lock order:
+	// mutationMu, then the store's pendingMu.
+	c.mutationMu.Lock()
+	handlers := &PendingMutationHandlers{
+		UpdateReminder: c.updateReminderLocked,
+		UpdateCron: func(req JobMutationRequest, update CronUpdate) (*CronJob, error) {
+			return c.updateCronJobLocked(CronJobUpdateRequest{JobMutationRequest: req, Update: update})
+		},
+		DeleteJob: c.deleteJobLocked,
+	}
+	created := c.store.IngestPending(handlers)
+	c.mutationMu.Unlock()
+	for _, id := range created {
+		if job, ok := c.store.Get(id); ok {
+			c.RecalcNextRun(job)
 		}
 	}
 
@@ -156,10 +165,171 @@ func (c *CronTask) DisableTarget(channelID string) (int, error) {
 func (c *CronTask) UpdateReminder(req ReminderUpdateRequest) (*CronJob, error) {
 	c.mutationMu.Lock()
 	defer c.mutationMu.Unlock()
+	return c.updateReminderLocked(req)
+}
+
+func (c *CronTask) updateReminderLocked(req ReminderUpdateRequest) (*CronJob, error) {
 	if _, running := c.running.Load(strings.TrimSpace(req.JobID)); running {
 		return nil, ErrReminderRunning
 	}
 	return c.store.updateReminder(req, time.Now().In(c.location))
+}
+
+// JobMutationRequest carries authenticated Discord scope for schedule controls.
+type JobMutationRequest struct {
+	JobID                 string
+	ContextOwnerChannelID string
+	ContextTargetID       string
+	ActorID               string
+	CanManageChannel      bool
+}
+
+// CronJobUpdateRequest carries a recurring-job update after authorization.
+type CronJobUpdateRequest struct {
+	JobMutationRequest
+	Update CronUpdate
+	Model  *string
+}
+
+// AuthorizeJobMutation revalidates a schedule control against current state.
+func (c *CronTask) AuthorizeJobMutation(req JobMutationRequest) (*CronJob, error) {
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	return c.authorizeJobMutationLocked(req)
+}
+
+func (c *CronTask) authorizeJobMutationLocked(req JobMutationRequest) (*CronJob, error) {
+	job, ok := c.store.Get(strings.TrimSpace(req.JobID))
+	if !ok {
+		return nil, ErrCronMutationNotFound
+	}
+	ownerID := strings.TrimSpace(req.ContextOwnerChannelID)
+	targetID := strings.TrimSpace(req.ContextTargetID)
+	if ownerID == "" || ownerID != strings.TrimSpace(job.OwnerChannelID) {
+		return nil, ErrCronMutationWrongTarget
+	}
+	if job.OneShot && targetID != ownerID && targetID != strings.TrimSpace(job.TargetChannelID) {
+		return nil, ErrCronMutationWrongTarget
+	}
+	actorID := strings.TrimSpace(req.ActorID)
+	if actorID == "" {
+		return nil, ErrCronMutationForbidden
+	}
+	if job.OneShot {
+		creatorID := strings.TrimSpace(job.CreatedByID)
+		if !req.CanManageChannel && (creatorID == "" || creatorID != actorID) {
+			return nil, ErrCronMutationForbidden
+		}
+	} else if !req.CanManageChannel {
+		return nil, ErrCronMutationForbidden
+	}
+	return job, nil
+}
+
+// SetJobEnabled pauses or resumes an authorized schedule.
+func (c *CronTask) SetJobEnabled(req JobMutationRequest, enabled bool) (*CronJob, error) {
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	if _, running := c.running.Load(strings.TrimSpace(req.JobID)); running {
+		return nil, ErrCronMutationRunning
+	}
+	job, err := c.authorizeJobMutationLocked(req)
+	if err != nil {
+		return nil, err
+	}
+	if job.OneShot {
+		if err := ApplyReminderUpdate(job, ReminderUpdate{Enabled: &enabled}, time.Now().In(c.location)); err != nil {
+			return nil, err
+		}
+	} else {
+		job.Enabled = enabled
+	}
+	if err := c.store.Update(job); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// UpdateCronJob applies an authorized recurring schedule edit.
+func (c *CronTask) UpdateCronJob(req CronJobUpdateRequest) (*CronJob, error) {
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	return c.updateCronJobLocked(req)
+}
+
+func (c *CronTask) updateCronJobLocked(req CronJobUpdateRequest) (*CronJob, error) {
+	if _, running := c.running.Load(strings.TrimSpace(req.JobID)); running {
+		return nil, ErrCronMutationRunning
+	}
+	job, err := c.authorizeJobMutationLocked(req.JobMutationRequest)
+	if err != nil {
+		return nil, err
+	}
+	if job.OneShot {
+		return nil, ErrCronMutationOneShot
+	}
+	recalc, err := ApplyCronUpdate(job, req.Update)
+	if err != nil {
+		return nil, err
+	}
+	if req.Model != nil {
+		job.Model = strings.TrimSpace(*req.Model)
+	}
+	job.CWD = ""
+	if err := c.store.Update(job); err != nil {
+		return nil, err
+	}
+	if recalc {
+		c.recalcNextRunAfter(job, time.Now().In(c.location))
+	}
+	return job, nil
+}
+
+// DeleteJob removes an authorized schedule that is not currently executing.
+func (c *CronTask) DeleteJob(req JobMutationRequest) (*CronJob, error) {
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
+	return c.deleteJobLocked(req)
+}
+
+func (c *CronTask) deleteJobLocked(req JobMutationRequest) (*CronJob, error) {
+	if _, running := c.running.Load(strings.TrimSpace(req.JobID)); running {
+		return nil, ErrCronMutationRunning
+	}
+	job, err := c.authorizeJobMutationLocked(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.store.Remove(job.ID); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// RunJobNow queues and starts an authorized recurring schedule.
+func (c *CronTask) RunJobNow(req JobMutationRequest) (*CronJob, error) {
+	c.mutationMu.Lock()
+	job, err := c.authorizeJobMutationLocked(req)
+	if err != nil {
+		c.mutationMu.Unlock()
+		return nil, err
+	}
+	if job.OneShot {
+		c.mutationMu.Unlock()
+		return nil, ErrCronMutationOneShot
+	}
+	if _, running := c.running.Load(job.ID); running {
+		c.mutationMu.Unlock()
+		return nil, ErrCronMutationRunning
+	}
+	job.RunOnce = true
+	if err := c.store.Update(job); err != nil {
+		c.mutationMu.Unlock()
+		return nil, err
+	}
+	c.mutationMu.Unlock()
+	c.RunNow(job.ID)
+	return job, nil
 }
 
 func (c *CronTask) isDue(job *CronJob, now time.Time) bool {
