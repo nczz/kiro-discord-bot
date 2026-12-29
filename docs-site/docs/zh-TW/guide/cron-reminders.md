@@ -61,7 +61,7 @@ Recurring cron job 與 monitor 請在 parent channel 建立及管理。`/remind`
 
 啟用 `agent` 時，到期會請 agent 工作；否則 bot 只送出提醒文字。建立完成訊息會列出絕對投遞時間與時區、exact delivery target、執行模式，以及 `/cron-list` 管理提示。不論走哪一種執行路徑，完成後一次性 reminder 都會從 storage 移除，也不再出現在 `/cron-list`。
 
-`/cron-list` 會先依 next run、再依名稱排序，每頁最多四筆。清單會標示每筆排程的 delivery target，並對已授權項目提供 pause/resume、edit 與 delete controls。Edit 可修改 reminder 的 name、未來 delivery time 與 content；若表單中的相對時間（例如 `+30m`）沒有變更，送出時會保留原本的絕對投遞時間。Reminder 建立者可從 parent-channel aggregate 或 exact delivery thread 管理自己的 reminder。Channel manager 可從兩種 view 管理 reminders，但 child thread 中的 parent recurring jobs 是唯讀資訊，必須回 parent channel 管理。
+`/cron-list` 會先依 next run、再依名稱排序，每頁最多四筆。每筆排程都會以獨立視覺群組顯示，該筆已授權的 pause/resume、edit 與 delete controls 直接位於內容下方；全部項目之後才顯示分頁 controls。Edit 可修改 reminder 的 name、未來 delivery time 與 content；若表單中的相對時間（例如 `+30m`）沒有變更，送出時會保留原本的絕對投遞時間。Reminder 建立者可從 parent-channel aggregate 或 exact delivery thread 管理自己的 reminder。Channel manager 可從兩種 view 管理 reminders，但 child thread 中的 parent recurring jobs 是唯讀資訊，必須回 parent channel 管理。
 
 Delete 會先顯示包含任務類型與 delivery target 的確認畫面；確認時會再次檢查當下權限，通過後才永久刪除。
 

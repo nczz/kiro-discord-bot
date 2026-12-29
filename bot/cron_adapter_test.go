@@ -630,6 +630,49 @@ func TestCronListPaginatesStableParentInventoryForGM(t *testing.T) {
 	}
 }
 
+func TestCronListGroupsEachItemWithItsControlsBeforePagination(t *testing.T) {
+	L.Load("en")
+	jobs := []*heartbeat.CronJob{
+		{ID: "first", Name: "First", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", OneShot: true, Prompt: "first", Enabled: true, NextRun: "2030-01-01T00:00:00Z"},
+		{ID: "second", Name: "Second", OwnerChannelID: "channel-1", TargetChannelID: "channel-1", OneShot: true, Prompt: "second", Enabled: true, NextRun: "2030-01-02T00:00:00Z"},
+	}
+
+	_, components := buildCronListPage(jobs, 0, "channel-1", "channel-1", time.UTC)
+	if len(components) != 4 {
+		t.Fatalf("components = %d, want header, two item containers, and navigation", len(components))
+	}
+	if _, ok := components[0].(discordgo.TextDisplay); !ok {
+		t.Fatalf("first component = %T, want TextDisplay header", components[0])
+	}
+	for index, job := range jobs {
+		container, ok := components[index+1].(discordgo.Container)
+		if !ok {
+			t.Fatalf("item %d component = %T, want Container", index+1, components[index+1])
+		}
+		if len(container.Components) != 2 {
+			t.Fatalf("item %d children = %d, want text then controls", index+1, len(container.Components))
+		}
+		text, ok := container.Components[0].(discordgo.TextDisplay)
+		if !ok || !strings.Contains(text.Content, job.Name) {
+			t.Fatalf("item %d text = %#v, want job %q", index+1, container.Components[0], job.Name)
+		}
+		row, ok := cronActionRow(container.Components[1])
+		if !ok {
+			t.Fatalf("item %d controls = %T, want ActionsRow", index+1, container.Components[1])
+		}
+		for _, child := range row.Components {
+			button, ok := cronButton(child)
+			if !ok || !strings.HasSuffix(button.CustomID, job.ID) {
+				t.Fatalf("item %d control = %#v, want only job %q controls", index+1, child, job.ID)
+			}
+		}
+	}
+	navigation, ok := cronActionRow(components[len(components)-1])
+	if !ok || len(navigation.Components) != 3 {
+		t.Fatalf("last component = %#v, want pagination row", components[len(components)-1])
+	}
+}
+
 func TestCronListThreadShowsParentRecurringReadOnlyForGM(t *testing.T) {
 	L.Load("en")
 	jobs := []*heartbeat.CronJob{
@@ -682,10 +725,50 @@ func TestCronListPageMutationPreservesInventoryAndNavigation(t *testing.T) {
 	b.handleCronButton(ds, interaction)
 	_, bodies := waitDiscordRequests(t, rt, 1)
 	body := bodies[0]
-	for _, want := range []string{"Paused", "First", "Second", "Page 1/1", "cron_page_current_0"} {
+	for _, want := range []string{"Paused", "First", "Second", "Page 1/1", "cron_page_current_0", `"flags":32768`, `"type":17`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("updated cron page missing %q: %s", want, body)
 		}
+	}
+}
+
+func TestCronListDeleteConfirmationPreservesComponentsV2AndPagination(t *testing.T) {
+	L.Load("en")
+	dir := t.TempDir()
+	store, err := heartbeat.NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &heartbeat.CronJob{
+		ID: "delete-v2", Name: "Delete v2", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "run", Enabled: true,
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	_, components := buildCronListPage([]*heartbeat.CronJob{job}, 0, "channel-1", "channel-1", time.UTC)
+	request := cronButtonInteraction("cron_delete_" + job.ID)
+	request.Member.User.ID = "gm"
+	request.Message = &discordgo.Message{Flags: discordgo.MessageFlagsIsComponentsV2, Components: components}
+	rt := &recordingDiscordTransport{}
+	ds := testPeerPermissionSession(t, nil)
+	ds.Client = &http.Client{Transport: rt}
+	b := &Bot{
+		cronStore: store,
+		cronTask:  heartbeat.NewCronTask(store, nil, dir, "UTC", "guild-1", 5),
+		gmUserIDs: parseDiscordUserIDSet("gm"),
+	}
+
+	b.handleCronButton(ds, request)
+	_, bodies := waitDiscordRequests(t, rt, 1)
+	body := bodies[0]
+	for _, want := range []string{`"flags":32768`, `"type":17`, "cron_delete_confirm_" + job.ID, "cron_page_current_0"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("components-v2 delete confirmation missing %q: %s", want, body)
+		}
+	}
+	if !strings.Contains(body, `"content":""`) {
+		t.Fatalf("components-v2 delete confirmation did not keep legacy content empty: %s", body)
 	}
 }
 
@@ -775,14 +858,23 @@ func TestLegacyCronListRedirectsWithoutExposingPrompt(t *testing.T) {
 func cronComponentCustomIDs(components []discordgo.MessageComponent) []string {
 	var customIDs []string
 	for _, component := range components {
-		row, ok := cronActionRow(component)
-		if !ok {
-			continue
-		}
-		for _, child := range row.Components {
-			button, ok := cronButton(child)
-			if ok {
-				customIDs = append(customIDs, button.CustomID)
+		switch value := component.(type) {
+		case discordgo.Container:
+			customIDs = append(customIDs, cronComponentCustomIDs(value.Components)...)
+		case *discordgo.Container:
+			if value != nil {
+				customIDs = append(customIDs, cronComponentCustomIDs(value.Components)...)
+			}
+		default:
+			row, ok := cronActionRow(component)
+			if !ok {
+				continue
+			}
+			for _, child := range row.Components {
+				button, ok := cronButton(child)
+				if ok {
+					customIDs = append(customIDs, button.CustomID)
+				}
 			}
 		}
 	}

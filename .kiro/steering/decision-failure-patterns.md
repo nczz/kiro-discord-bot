@@ -88,7 +88,7 @@ Current scope:
 - Scheduler runtime initialization, CWD, temporary agents, and usage attribution use the owner. Availability checks and notifications use the delivery target. Agent-backed reminders reuse an existing delivery thread rather than creating a nested thread.
 - Deleting an owner disables every owned schedule. Deleting a delivery thread disables reminders targeted there. Deleting a scheduler-created execution thread clears only its reusable reference.
 - Discord, WebShare, and bot-tools use the same parent aggregate/thread-local scope and creator/manager visibility rules. Recurring cron mutations remain manager-only and require parent-channel context.
-- Discord `/cron-list` sorts by next run and name, renders at most four jobs plus navigation per page, and re-renders the current page after mutations.
+- Discord `/cron-list` sorts by next run and name, renders at most four jobs as Components V2 containers with each job's controls directly beneath its text, places navigation after all job containers, and re-renders the current page after mutations.
 - Permanent deletion requires a confirmation interaction and repeats scheduler authorization at confirmation time.
 - Reminder confirmations expose the absolute time, timezone, delivery target, execution mode, and management command. Editing content without changing a relative time expression preserves the original absolute deadline.
 - `/cron-run` autocomplete excludes reminders and submits stable job IDs. Exact-name fallback fails on duplicates instead of relying on map iteration. Legacy `!cron list` redirects to the private slash command instead of publishing prompts.

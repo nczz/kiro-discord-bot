@@ -340,10 +340,9 @@ func (b *Bot) handleCronList(ds *discordgo.Session, i *discordgo.InteractionCrea
 	content, components := buildCronListPage(jobs, 0, auditCtx.channelID, auditCtx.targetID, b.cronLocationOrLocal())
 	content = secrets.RedactEnv(content)
 	sent, err := ds.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
-		Content:         content,
 		Components:      components,
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
-		Flags:           commandInteractionFlags(visibility),
+		Flags:           commandInteractionFlags(visibility) | discordgo.MessageFlagsIsComponentsV2,
 	})
 	b.recordCommandResponseDelivery(auditCtx, command, "slash", "sent", content, mergeMetadata(map[string]any{
 		"page": 1, "page_total": cronListPageCount(len(jobs)), "item_total": len(jobs), "has_components": true,
@@ -501,18 +500,26 @@ func (b *Bot) handleCronButton(ds *discordgo.Session, i *discordgo.InteractionCr
 }
 
 func (b *Bot) confirmCronDelete(ds *discordgo.Session, i *discordgo.InteractionCreate, job *heartbeat.CronJob) {
-	components := []discordgo.MessageComponent{
-		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: L.Get("cron.btn.delete_confirm"), Style: discordgo.DangerButton, CustomID: "cron_delete_confirm_" + job.ID},
-			discordgo.Button{Label: L.Get("cron.btn.delete_cancel"), Style: discordgo.SecondaryButton, CustomID: "cron_delete_cancel_" + job.ID},
-		}},
-	}
-	components = append(components, cronListNavigationRows(i)...)
+	actionRow := discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+		discordgo.Button{Label: L.Get("cron.btn.delete_confirm"), Style: discordgo.DangerButton, CustomID: "cron_delete_confirm_" + job.ID},
+		discordgo.Button{Label: L.Get("cron.btn.delete_cancel"), Style: discordgo.SecondaryButton, CustomID: "cron_delete_cancel_" + job.ID},
+	}}
 	jobType := L.Get("cron.label.cron")
 	if job.OneShot {
 		jobType = L.Get("cron.label.reminder")
 	}
-	b.respondCronMessageUpdate(ds, i, L.Getf("cron.delete.confirm", job.Name, jobType, "<#"+job.TargetChannelID+">"), components)
+	content := L.Getf("cron.delete.confirm", job.Name, jobType, "<#"+job.TargetChannelID+">")
+	navigation := cronListNavigationRows(i)
+	if len(navigation) > 0 {
+		components := []discordgo.MessageComponent{discordgo.Container{Components: []discordgo.MessageComponent{
+			discordgo.TextDisplay{Content: secrets.RedactEnv(content)},
+			actionRow,
+		}}}
+		components = append(components, navigation...)
+		b.respondCronListMessageUpdate(ds, i, components)
+		return
+	}
+	b.respondCronMessageUpdate(ds, i, content, []discordgo.MessageComponent{actionRow})
 }
 
 func (b *Bot) handleCronDeleteCancel(ds *discordgo.Session, i *discordgo.InteractionCreate, jobID string) {
@@ -568,7 +575,8 @@ func cronListPageCount(jobCount int) int {
 func buildCronListPage(jobs []*heartbeat.CronJob, page int, ownerChannelID, targetChannelID string, loc *time.Location) (string, []discordgo.MessageComponent) {
 	pageCount := cronListPageCount(len(jobs))
 	if pageCount == 0 {
-		return L.Get("cron.list.empty"), nil
+		content := L.Get("cron.list.empty")
+		return content, []discordgo.MessageComponent{discordgo.TextDisplay{Content: content}}
 	}
 	if page < 0 {
 		page = 0
@@ -582,8 +590,10 @@ func buildCronListPage(jobs []*heartbeat.CronJob, page int, ownerChannelID, targ
 		end = len(jobs)
 	}
 
-	contents := []string{L.Getf("cron.list.page", page+1, pageCount, len(jobs))}
-	components := make([]discordgo.MessageComponent, 0, cronListPageSize+1)
+	header := L.Getf("cron.list.page", page+1, pageCount, len(jobs))
+	contents := []string{header}
+	components := make([]discordgo.MessageComponent, 0, cronListPageSize+2)
+	components = append(components, discordgo.TextDisplay{Content: header})
 	for index := start; index < end; index++ {
 		job := jobs[index]
 		content, rows := buildCronCard(job, loc)
@@ -593,21 +603,11 @@ func buildCronListPage(jobs []*heartbeat.CronJob, page int, ownerChannelID, targ
 			rows = nil
 		}
 		contents = append(contents, content)
-		for _, row := range rows {
-			actionRow, ok := row.(discordgo.ActionsRow)
-			if !ok {
-				continue
-			}
-			for buttonIndex, component := range actionRow.Components {
-				button, ok := component.(discordgo.Button)
-				if !ok {
-					continue
-				}
-				button.Label = fmt.Sprintf("%d · %s", index+1, button.Label)
-				actionRow.Components[buttonIndex] = button
-			}
-			components = append(components, actionRow)
+		itemComponents := []discordgo.MessageComponent{
+			discordgo.TextDisplay{Content: secrets.RedactEnv(content)},
 		}
+		itemComponents = append(itemComponents, rows...)
+		components = append(components, discordgo.Container{Components: itemComponents})
 	}
 	components = append(components, cronListNavigationRow(page, pageCount))
 	return strings.Join(contents, "\n\n"), components
@@ -703,8 +703,24 @@ func (b *Bot) updateCronListPage(ds *discordgo.Session, i *discordgo.Interaction
 	content, components := buildCronListPage(jobs, page, ownerChannelID, i.ChannelID, b.cronLocationOrLocal())
 	if status != "" {
 		content = status + "\n\n" + content
+		components = append([]discordgo.MessageComponent{
+			discordgo.TextDisplay{Content: secrets.RedactEnv(status)},
+		}, components...)
 	}
-	b.respondCronMessageUpdate(ds, i, content, components)
+	b.respondCronListMessageUpdate(ds, i, components)
+}
+
+func (b *Bot) respondCronListMessageUpdate(ds *discordgo.Session, i *discordgo.InteractionCreate, components []discordgo.MessageComponent) {
+	if err := ds.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Components:      components,
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+			Flags:           discordgo.MessageFlagsIsComponentsV2,
+		},
+	}); err != nil {
+		log.Printf("[interaction] cron list message update failed: %v", err)
+	}
 }
 
 func (b *Bot) respondCronMessageUpdate(ds *discordgo.Session, i *discordgo.InteractionCreate, content string, components []discordgo.MessageComponent) {
