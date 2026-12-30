@@ -156,8 +156,8 @@ If `OMP_PROFILE` is not configured, OMP uses the default profile. This is intent
 | Area | Kiro CLI | OMP |
 | --- | --- | --- |
 | Recommended default | Yes. | No, opt-in after setup. |
-| Model listing | Can use Kiro fallback paths. | Active sessions use their live catalog. Inactive scopes use a short-lived probe: `session/options` when advertised, otherwise a temporary session for backward compatibility. |
-| Model switching | V2 uses `session/set_model`; V3 uses `session/set_config_option` with `configId=model`. | Uses `session/set_config_option` with `configId=model`. |
+| Model listing | The private Model Center groups `auto`, Anthropic/Claude, OpenAI/GPT, and other advertised models. Active ACP availability stays authoritative; `kiro-cli chat --list-models` supplies the inactive fallback and optional context/credit metadata. | The same Model Center groups exact provider routes, then searches and paginates their models. Active sessions use their live catalog. Inactive scopes use a short-lived probe: `session/options` when advertised, otherwise a temporary session for backward compatibility. |
+| Model switching | V2 uses `session/set_model`; V3 uses `session/set_config_option` with `configId=model`. Selection requires an explicit Apply action and is blocked while work is active or queued. | Uses `session/set_config_option` with `configId=model`. Selection requires an explicit Apply action and is blocked while work is active or queued. |
 | Thinking level | Available only when the active harness advertises a `thought_level` config option. | `/thinking` discovers the current model-dependent choices and applies the advertised config option ID. |
 | Session capabilities | Optional methods are used only when advertised. Stable options, title, and delete methods fail closed when absent; standard title/time updates are tracked. | Latest OMP advertises list, resume, close, and unstable fork; the bot records these capabilities and does not assume options, title, or delete support. |
 | Usage metadata | V2 reads `_kiro.dev/metadata`; V3 reads `session_info_update`. Both record credits when metering is present. | USD cost when OMP `usage_update` metadata is present. |
@@ -165,4 +165,4 @@ If `OMP_PROFILE` is not configured, OMP uses the default profile. This is intent
 | MCP injection | Same bot policy and proxy layer. | Same bot policy and proxy layer. |
 | Best rollout path | Start here. | Enable after Kiro-only operation is stable or when OMP is already part of the team's workflow. |
 
-Use `/doctor` to inspect enabled engines and effective runtime values. Use `/status`, `/model`, `/thinking`, and `/usage` after switching engines to confirm the active engine, actual model, model-dependent reasoning choices, and usage attribution.
+Use `/doctor` to inspect enabled engines and effective runtime values. Use `/status`, `/model`, `/thinking`, and `/usage` after switching engines to confirm the active engine, actual model, model-dependent reasoning choices, and usage attribution. The Model Center intentionally stays on the current engine; `/engine` remains the explicit engine-switch boundary and clears the previous engine-scoped model.

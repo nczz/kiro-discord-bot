@@ -38,15 +38,17 @@
 
 | Command | 用途 |
 | --- | --- |
-| `/model` | 顯示目前 model。 |
-| `/model <model-id>` | 切換目前頻道/討論串 agent 的 model。Kiro 可使用 fallback model list；OMP 會從 active ACP session 驗證 model ID。 |
-| `/models` | 列出可用 models。Kiro 可 fallback 到 `kiro-cli`；inactive OMP scope 會使用短生命週期 ACP probe。Agent 支援 `session/options` 時不建立 session，舊版 agent 則 fallback 到 temporary session。 |
+| `/model` | 開啟目前頻道/討論串 engine 的私密模型中心。可依 Kiro family 或精確 OMP provider route 瀏覽、搜尋、選擇、確認後套用。 |
+| `/model <model-id>` | 進階直接切換目前頻道/討論串 agent 的 model。Kiro 可使用 fallback model list；OMP 會從 ACP session 驗證完整 `provider/model-id`。有執行中或排隊工作時禁止切換。 |
+| `/models` | 開啟與 `/model` 相同的私密模型中心。Kiro 可 fallback 到 `kiro-cli`；inactive OMP scope 會使用短生命週期 ACP probe。Agent 支援 `session/options` 時不建立 session，舊版 agent 則 fallback 到 temporary session。 |
 | `/agent` | 列出目前頻道/討論串 agent 的可用 modes。 |
 | `/agent <mode-id>` | 切換 agent mode，例如 planner/guide mode 或 active ACP session 回報的 OMP modes。 |
 | `/thinking` | 列出 active ACP session 回報的推理強度。 |
 | `/thinking <level>` | 依目前 model 的即時選項驗證並切換推理強度。OMP 以 `thought_level` config category 回報；未支援的 agent 會 fail closed。 |
 | `/engine` | 顯示目前的 agent 引擎（kiro/omp）與已啟用的引擎清單。 |
 | `/engine <kiro_or_omp>` | 切換此頻道/討論串的引擎（僅限 `AGENT_ENGINES_ENABLED` 列出的引擎）。會在新引擎開全新 session，並重放最近的對話內容。 |
+
+模型中心只瀏覽目前 engine。Kiro 與 OMP 之間的切換仍明確使用 `/engine`，且 engine 切換會清除原本 engine-scoped model。Kiro 的 `auto` 是 engine model choice；OMP 的 `kiro/auto` 表示 OMP engine 使用 Kiro provider route，不會將目標切換成 Kiro engine。OMP 的 `default`、`smol`、`slow`、`plan` 是 routing role，不是此面板的 model ID。
 
 ## Memory 與 Steering
 

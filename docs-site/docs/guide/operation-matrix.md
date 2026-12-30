@@ -16,8 +16,8 @@ Use this matrix before releasing changes that affect agent engines, Discord comm
 | Command | Channel | Thread | Inactive Kiro | Inactive OMP |
 | --- | --- | --- | --- | --- |
 | `/engine` | Shows or switches channel engine. | Shows or switches thread override. | Works if Kiro is enabled. | Works if OMP is enabled. |
-| `/models` | Lists channel agent models. | Lists thread agent models. | Falls back to `kiro-cli chat --list-models`. | Uses the active catalog or a short-lived ACP probe; `session/options` avoids creating a session when advertised. |
-| `/model <id>` | Switches channel model dynamically when possible, otherwise restarts. | Respawns thread agent with the model. | Validates through Kiro CLI fallback. | Validates through the active ACP session. |
+| `/model` or `/models` | Opens the private current-engine Model Center with category/provider filtering, search, pagination, refresh, and confirm-to-apply. | Same, scoped to the thread engine and model catalog. | Falls back to `kiro-cli chat --list-models`; `auto` is shown separately from concrete model families. | Uses the active catalog or a short-lived ACP probe; exact provider routes remain distinct and `session/options` avoids creating a session when advertised. |
+| `/model <id>` | Advanced direct switch; switches dynamically when possible, otherwise restarts. Active or queued work blocks reconfiguration. | Respawns the thread agent with the validated model; active or queued work blocks reconfiguration. | Validates through Kiro CLI fallback. | Validates the exact `provider/model-id` through the ACP session. |
 | `/agent` | Lists channel agent modes. | Lists thread agent modes. | Requires active session. | Requires active session. |
 | `/agent <id>` | Switches channel agent mode. | Switches thread agent mode. | Uses ACP `session/set_mode`. | Uses ACP `session/set_mode`. |
 | `/thinking [level]` | Lists or switches live session reasoning effort. | Same for the thread agent. | Reports unsupported unless the harness advertises `thought_level`. | Validates and applies the current model-dependent `thought_level` config option. |

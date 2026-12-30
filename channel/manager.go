@@ -2305,49 +2305,98 @@ func (m *Manager) SetModel(channelID, model string) error {
 }
 
 // SwitchModel attempts a dynamic model switch via session/set_model.
-// Falls back to Restart if the agent doesn't support it or isn't running.
+// Falls back to a restart if the agent doesn't support it or isn't running.
+// Accepted or active work always wins over model reconfiguration.
 // Returns (restarted bool, err).
 func (m *Manager) SwitchModel(channelID, model string) (bool, error) {
+	model = strings.TrimSpace(model)
 	m.mu.Lock()
 	agent, ok := m.agents[channelID]
 	worker := m.workers[channelID]
-	m.mu.Unlock()
-	if ok && agent.IsAlive() {
+	if modelSwitchBusy(worker, agent) {
+		m.mu.Unlock()
+		return false, ErrSessionBusy
+	}
+	if ok && agent != nil && agent.IsAlive() && strings.TrimSpace(agent.CurrentModelID()) == model {
+		m.mu.Unlock()
+		return false, nil
+	}
+	if !ok {
+		if sess, exists := m.getChannelSession(channelID); exists && strings.TrimSpace(sess.Model) == model {
+			m.mu.Unlock()
+			return false, nil
+		}
+	}
+	if ok && agent != nil && agent.IsAlive() {
 		if err := validateAgentModel(agent, model); err != nil {
+			m.mu.Unlock()
 			return false, err
 		}
 		if err := agent.SetModel(model); err == nil {
 			if err := m.SetModel(channelID, model); err != nil {
+				m.mu.Unlock()
 				return false, err
 			}
 			if worker != nil {
 				worker.model = model
 			}
+			m.mu.Unlock()
 			log.Printf("[manager] dynamic model switch to %s for %s", model, channelID)
 			return false, nil
+		} else {
+			log.Printf("[manager] dynamic model switch failed, restarting: %v", err)
 		}
-		log.Printf("[manager] dynamic model switch failed, restarting: %v", model)
 	}
+	m.mu.Unlock()
 
 	if err := m.validateModelForChannel(channelID, model); err != nil {
 		return false, err
 	}
+	return true, m.restartChannelWithModel(channelID, model)
+}
+
+func modelSwitchBusy(worker *Worker, agent *acp.Agent) bool {
+	if worker != nil && worker.HasWork() {
+		return true
+	}
+	return agent != nil && agent.IsBusy()
+}
+
+func (m *Manager) restartChannelWithModel(channelID, model string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	agent := m.agents[channelID]
+	if modelSwitchBusy(m.workers[channelID], agent) {
+		return ErrSessionBusy
+	}
+
 	oldSess, _ := m.getChannelSession(channelID)
 	var oldCopy *Session
+	next := &Session{Model: model}
 	if oldSess != nil {
 		cp := *oldSess
 		oldCopy = &cp
+		next.CWD = oldSess.CWD
+		next.Engine = oldSess.Engine
 	}
-	if err := m.SetModel(channelID, model); err != nil {
-		return false, err
+	if err := m.setChannelSession(channelID, next); err != nil {
+		return err
 	}
-	if err := m.restart(channelID, false); err != nil {
+
+	m.stopChannel(channelID)
+	if _, err := m.startAgentAndWorkerWithModelFallback(channelID, false); err != nil {
 		if oldCopy != nil {
 			_ = m.setChannelSession(channelID, oldCopy)
+		} else {
+			_ = m.deleteChannelSession(channelID)
 		}
-		return true, err
+		if _, rollbackErr := m.startAgentAndWorkerWithModelFallback(channelID, false); rollbackErr != nil {
+			return fmt.Errorf("switch model: %w; restore previous agent: %v", err, rollbackErr)
+		}
+		return err
 	}
-	return true, nil
+	return nil
 }
 
 func validateAgentModel(agent *acp.Agent, model string) error {
@@ -2519,32 +2568,19 @@ func (m *Manager) clearThreadStartupModel(threadID, parentChannelID string) {
 }
 
 func (m *Manager) cliModels() ([]acp.ModelEntry, string, error) {
-	out, err := exec.Command(m.kiroCLI, "chat", "--list-models", "-f", "json").Output()
+	catalog, defaultID, err := m.cliModelCatalog()
 	if err != nil {
-		return nil, "", fmt.Errorf("list models: %w", err)
+		return nil, "", err
 	}
-	var result struct {
-		Models []struct {
-			Name        string  `json:"model_name"`
-			ID          string  `json:"model_id"`
-			Description string  `json:"description"`
-			Rate        float64 `json:"rate_multiplier"`
-			Unit        string  `json:"rate_unit"`
-		} `json:"models"`
-		Default string `json:"default_model"`
-	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		return nil, "", fmt.Errorf("parse models: %w", err)
-	}
-	models := make([]acp.ModelEntry, 0, len(result.Models))
-	for _, model := range result.Models {
+	models := make([]acp.ModelEntry, 0, len(catalog))
+	for _, model := range catalog {
 		models = append(models, acp.ModelEntry{
 			ModelID:     model.ID,
 			Name:        model.Name,
 			Description: model.Description,
 		})
 	}
-	return models, result.Default, nil
+	return models, defaultID, nil
 }
 
 func modeIDs(modes []acp.ModeEntry) string {
@@ -4831,6 +4867,7 @@ func (m *Manager) ResetThreadAgentWithModel(threadID, model string) error {
 }
 
 func (m *Manager) resetThreadAgentWithModel(threadID, model string) error {
+	model = strings.TrimSpace(model)
 	m.mu.Lock()
 	entry, ok := m.threadAgents[threadID]
 	threadSess, hasThreadSession := m.getThreadSession(threadID)
@@ -4838,11 +4875,23 @@ func (m *Manager) resetThreadAgentWithModel(threadID, model string) error {
 		m.mu.Unlock()
 		return ErrNoThreadAgent
 	}
+	if ok && threadAgentEntryBusy(entry) {
+		m.mu.Unlock()
+		return ErrSessionBusy
+	}
 	parentChannelID := ""
 	if ok {
 		parentChannelID = entry.parentChannelID
+		if model != "" && entry.agent != nil && entry.agent.CurrentModelID() == model {
+			m.mu.Unlock()
+			return nil
+		}
 	} else {
 		parentChannelID = strings.TrimSpace(threadSess.ParentChannelID)
+		if model != "" && strings.TrimSpace(threadSess.Model) == model {
+			m.mu.Unlock()
+			return nil
+		}
 	}
 	m.mu.Unlock()
 
@@ -4851,41 +4900,63 @@ func (m *Manager) resetThreadAgentWithModel(threadID, model string) error {
 	}
 
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	entry, ok = m.threadAgents[threadID]
 	threadSess, hasThreadSession = m.getThreadSession(threadID)
 	if !ok && (!hasThreadSession || strings.TrimSpace(threadSess.ParentChannelID) == "") {
-		m.mu.Unlock()
 		return ErrNoThreadAgent
+	}
+	if ok && threadAgentEntryBusy(entry) {
+		return ErrSessionBusy
 	}
 	if ok {
 		parentChannelID = entry.parentChannelID
-		entry.worker.Stop()
-		entry.agent.Stop()
-		delete(m.threadAgents, threadID)
 	} else {
 		parentChannelID = strings.TrimSpace(threadSess.ParentChannelID)
 	}
 
+	var oldCopy *Session
+	next := &Session{ParentChannelID: parentChannelID}
 	if hasThreadSession {
 		cp := *threadSess
-		cp.AgentName = ""
-		cp.SessionID = ""
-		if model != "" {
-			cp.Model = model
-		}
-		if err := m.setThreadSession(threadID, parentChannelID, &cp); err != nil {
-			log.Printf("[manager] clear thread session on reset: %v", err)
-		}
+		oldCopy = &cp
+		next = &cp
+	}
+	next.AgentName = ""
+	next.SessionID = ""
+	if model != "" {
+		next.Model = model
+	}
+	if err := m.setThreadSession(threadID, parentChannelID, next); err != nil {
+		return err
 	}
 
-	newEntry, err := m.spawnThreadAgent(threadID, parentChannelID, model)
-	if err != nil {
-		m.mu.Unlock()
-		return fmt.Errorf("respawn thread agent: %w", err)
+	if ok {
+		entry.worker.Stop()
+		entry.agent.Stop()
+		delete(m.threadAgents, threadID)
 	}
-	m.threadAgents[threadID] = newEntry
-	m.mu.Unlock()
-	return nil
+	newEntry, err := m.spawnThreadAgent(threadID, parentChannelID, model)
+	if err == nil {
+		m.threadAgents[threadID] = newEntry
+		return nil
+	}
+
+	if oldCopy != nil {
+		_ = m.setThreadSession(threadID, parentChannelID, oldCopy)
+	} else {
+		_ = m.deleteThreadSession(threadID)
+	}
+	rollbackModel := ""
+	if oldCopy != nil {
+		rollbackModel = oldCopy.Model
+	}
+	rollbackEntry, rollbackErr := m.spawnThreadAgent(threadID, parentChannelID, rollbackModel)
+	if rollbackErr != nil {
+		return fmt.Errorf("respawn thread agent: %w; restore previous agent: %v", err, rollbackErr)
+	}
+	m.threadAgents[threadID] = rollbackEntry
+	return fmt.Errorf("respawn thread agent: %w", err)
 }
 
 // ThreadModel returns the current model display string for a thread agent.

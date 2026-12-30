@@ -4047,6 +4047,18 @@ func TestSessionSlashResponseIsPrivate(t *testing.T) {
 	}
 }
 
+func TestModelPanelSlashResponseIsPrivateButDirectSwitchRemainsPublic(t *testing.T) {
+	if got := commandResponseVisibility("model", ""); got != commandVisibilityPrivate {
+		t.Fatalf("/model panel visibility = %v, want private", got)
+	}
+	if got := commandResponseVisibility("model", "claude-sonnet"); got != commandVisibilityPublic {
+		t.Fatalf("/model direct switch visibility = %v, want public", got)
+	}
+	if got := commandResponseVisibility("models", ""); got != commandVisibilityPrivate {
+		t.Fatalf("/models visibility = %v, want private", got)
+	}
+}
+
 func TestThinkingSlashResponseIsPrivate(t *testing.T) {
 	if got := commandResponseVisibility("thinking", ""); got != commandVisibilityPrivate {
 		t.Fatalf("/thinking visibility = %v, want private", got)

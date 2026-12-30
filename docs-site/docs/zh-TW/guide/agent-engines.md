@@ -156,8 +156,8 @@ OMP_PROFILE=kiro-discord-bot omp setup
 | 項目 | Kiro CLI | OMP |
 | --- | --- | --- |
 | 建議預設 | 是。 | 否，完成設定後 opt-in。 |
-| Model listing | 可使用 Kiro fallback paths。 | Active session 使用 live catalog；inactive scope 使用短生命週期 probe：agent 回報支援時走 `session/options`，否則為相容舊版而建立 temporary session。 |
-| Model switching | V2 使用 `session/set_model`；V3 使用 `session/set_config_option` 與 `configId=model`。 | 使用 `session/set_config_option` 與 `configId=model`。 |
+| Model listing | 私密模型中心將 `auto`、Anthropic/Claude、OpenAI/GPT 與其他 advertised models 分組。Active ACP availability 仍是權威來源；`kiro-cli chat --list-models` 提供 inactive fallback 與可選的 context/credit metadata。 | 相同模型中心先依精確 provider route 分組，再搜尋與分頁。Active session 使用 live catalog；inactive scope 使用短生命週期 probe：agent 回報支援時走 `session/options`，否則為相容舊版而建立 temporary session。 |
+| Model switching | V2 使用 `session/set_model`；V3 使用 `session/set_config_option` 與 `configId=model`。選擇後必須明確按下套用，執行中或排隊工作會阻擋切換。 | 使用 `session/set_config_option` 與 `configId=model`。選擇後必須明確按下套用，執行中或排隊工作會阻擋切換。 |
 | Thinking level | 只有 active harness 回報 `thought_level` config option 時可用。 | `/thinking` 會探索目前 model 對應的選項，並套用 agent 回報的 config option ID。 |
 | Session capabilities | Optional method 只在 agent 回報支援時使用。Stable options、title、delete 缺少 capability 時會 fail closed，並追蹤標準 title/time updates。 | 最新 OMP 回報 list、resume、close 與 unstable fork；bot 會記錄能力，不假設支援 options、title 或 delete。 |
 | Usage metadata | V2 讀取 `_kiro.dev/metadata`；V3 讀取 `session_info_update`；有 metering 時都記錄 credits。 | 有 OMP `usage_update` metadata 時記錄 USD cost。 |
@@ -165,4 +165,4 @@ OMP_PROFILE=kiro-discord-bot omp setup
 | MCP injection | 同一套 bot policy 與 proxy layer。 | 同一套 bot policy 與 proxy layer。 |
 | 建議 rollout | 從這裡開始。 | Kiro-only 操作穩定後，或 OMP 已是團隊既有 workflow 時再啟用。 |
 
-使用 `/doctor` 檢查 enabled engines 與有效 runtime values。切換 engine 後，用 `/status`、`/model`、`/thinking`、`/usage` 確認 active engine、實際 model、model-dependent 推理選項與 usage attribution。
+使用 `/doctor` 檢查 enabled engines 與有效 runtime values。切換 engine 後，用 `/status`、`/model`、`/thinking`、`/usage` 確認 active engine、實際 model、model-dependent 推理選項與 usage attribution。模型中心刻意維持目前 engine；`/engine` 仍是明確 engine-switch boundary，並會清除舊 engine-scoped model。

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,90 @@ func TestListModelsMarksCLIDefault(t *testing.T) {
 	}
 	if strings.Contains(got, "▸ `model-a`") {
 		t.Fatalf("did not expect model-a to be marked, got:\n%s", got)
+	}
+}
+
+func TestChannelModelCatalogPreservesKiroMetadataAndDefault(t *testing.T) {
+	m := NewManager(ManagerConfig{KiroCLIPath: fakeKiroCLI(t)})
+
+	catalog, err := m.ChannelModelCatalog("")
+	if err != nil {
+		t.Fatalf("ChannelModelCatalog: %v", err)
+	}
+	if catalog.Engine != acp.DialectKiro.String() || catalog.Source != ModelCatalogSourceKiroCLI {
+		t.Fatalf("catalog identity = %+v", catalog)
+	}
+	if catalog.CurrentID != "model-b" || catalog.DefaultID != "model-b" {
+		t.Fatalf("catalog current/default = %q/%q", catalog.CurrentID, catalog.DefaultID)
+	}
+	if len(catalog.Models) != 2 || catalog.Models[0].ID != "model-a" {
+		t.Fatalf("catalog models = %+v", catalog.Models)
+	}
+	if catalog.Models[0].RateMultiplier != 1 || catalog.Models[0].RateUnit != "x" || catalog.Models[0].Group != "other" {
+		t.Fatalf("catalog metadata = %+v", catalog.Models[0])
+	}
+}
+
+func TestModelCatalogGroupKeepsOmpProviderRoute(t *testing.T) {
+	cases := map[string]string{
+		"openai-codex/gpt-5.5": "provider:openai-codex",
+		"kiro/auto":            "provider:kiro",
+		"custom-model":         "provider:other",
+	}
+	for modelID, want := range cases {
+		if got := modelCatalogGroup(acp.DialectOmp, modelID); got != want {
+			t.Fatalf("modelCatalogGroup(%q) = %q, want %q", modelID, got, want)
+		}
+	}
+}
+
+func TestSwitchModelRejectsQueuedWorkBeforeCatalogProbe(t *testing.T) {
+	m := NewManager(ManagerConfig{KiroCLIPath: filepath.Join(t.TempDir(), "missing-kiro-cli")})
+	m.workers["ch1"] = &Worker{queuedJobs: 1}
+
+	restarted, err := m.SwitchModel("ch1", "model-a")
+	if !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("SwitchModel error = %v, want ErrSessionBusy", err)
+	}
+	if restarted {
+		t.Fatal("busy model switch must not report a restart")
+	}
+}
+
+func TestResetThreadAgentWithModelRejectsQueuedWork(t *testing.T) {
+	m := NewManager(ManagerConfig{})
+	m.threadAgents["thread"] = &threadAgentEntry{
+		parentChannelID: "parent",
+		threadID:        "thread",
+		worker:          &Worker{queuedJobs: 1},
+	}
+
+	if err := m.ResetThreadAgentWithModel("thread", "model-a"); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("ResetThreadAgentWithModel error = %v, want ErrSessionBusy", err)
+	}
+}
+
+func TestChannelModelCatalogGroupsOmpModelsByProvider(t *testing.T) {
+	L.Load("en")
+	t.Setenv("FAKE_ACP_SESSION_OPTIONS", "1")
+	m := newEngineTestManager(t, "omp")
+	m.ompPath = fakeACPBinary(t)
+	m.defaultCWD = t.TempDir()
+
+	catalog, err := m.ChannelModelCatalog("ch1")
+	if err != nil {
+		t.Fatalf("ChannelModelCatalog: %v", err)
+	}
+	if catalog.Engine != acp.DialectOmp.String() || catalog.Source != ModelCatalogSourceACPProbe {
+		t.Fatalf("catalog identity = %+v", catalog)
+	}
+	if catalog.CurrentID != "openai-codex/gpt-5.5" || len(catalog.Models) != 2 {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	for _, model := range catalog.Models {
+		if model.Group != "provider:openai-codex" {
+			t.Fatalf("model group = %+v", model)
+		}
 	}
 }
 

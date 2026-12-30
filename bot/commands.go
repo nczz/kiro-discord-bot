@@ -471,6 +471,10 @@ func (b *Bot) botMentionSyntax() string {
 }
 
 func (b *Bot) cmdModels(ctx cmdCtx) {
+	if ctx.interactionID != "" {
+		b.openModelPanel(ctx)
+		return
+	}
 	var (
 		msg string
 		err error
@@ -1302,7 +1306,10 @@ func thinkingCommandError(err error) string {
 
 func (b *Bot) cmdModel(ctx cmdCtx) {
 	if ctx.args == "" {
-		// Show current model
+		if ctx.interactionID != "" {
+			b.openModelPanel(ctx)
+			return
+		}
 		if ctx.inThread {
 			ctx.reply(b.manager.ThreadModel(ctx.targetID))
 		} else {
@@ -1310,25 +1317,23 @@ func (b *Bot) cmdModel(ctx cmdCtx) {
 		}
 		return
 	}
-	// Switch model
-	model := ctx.args
+
+	model := strings.TrimSpace(ctx.args)
 	if ctx.inThread {
-		ctx.reply(L.Getf("model.switching", model))
 		if err := b.manager.ResetThreadAgentWithModel(ctx.targetID, model); err != nil {
-			ctx.reply(L.Getf("error.reset_failed", commandErrorString(err)))
+			ctx.reply(modelSwitchError(err))
 		} else {
-			ctx.reply(L.Getf("model.switched", model))
+			ctx.reply(L.Getf("model.switched_restarted", model))
 		}
 		return
 	}
-	ctx.reply(L.Getf("model.switching", model))
 	restarted, err := b.manager.SwitchModel(ctx.channelID, model)
 	if err != nil {
-		ctx.reply(L.Getf("error.reset_failed", commandErrorString(err)))
+		ctx.reply(modelSwitchError(err))
 	} else if restarted {
-		ctx.reply(L.Getf("model.switched", model))
+		ctx.reply(L.Getf("model.switched_restarted", model))
 	} else {
-		ctx.reply(L.Getf("model.switched", model))
+		ctx.reply(L.Getf("model.switched_live", model))
 	}
 }
 

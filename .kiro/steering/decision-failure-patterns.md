@@ -59,6 +59,43 @@ These are deliberate boundaries unless a new architecture task changes them:
 - Do not patch multi-bot coordination by weakening `requiresHumanMention`, peer filtering, MCP policy, or safe egress.
 - If reliable multi-bot orchestration becomes a product goal, design it as an explicit server-side architecture with owned routing, state, audit, and bot identity boundaries.
 
+### Discord Model Center Uses Engine-Advertised Catalogs
+
+Decision:
+
+- `/model` without an ID and `/models` open one private, requester-bound Model Center for the current channel/thread engine. Browsing another engine remains `/engine`; selecting a model requires a separate Apply action.
+- Model catalog discovery, validation, busy-state rejection, dynamic switching, restart fallback, and rollback stay in `channel.Manager`. The Discord layer owns only localized grouping, filtering, pagination, expiring interaction state, and audit delivery.
+- Kiro keeps `auto` and presentation-only model-family groups. OMP keeps exact provider routes from `provider/model-id`; OMP roles are not model choices, and an OMP `kiro/*` provider remains OMP engine execution.
+
+Context:
+
+- The old `/models` emitted a potentially multi-message text list while `/model` required an exact manually typed ID. Kiro currently has a compact curated catalog, while an authenticated OMP profile can advertise hundreds of provider-scoped models.
+- Discord string selects accept at most 25 options and 100 characters per option field. A complete UI therefore requires provider/family grouping, search, pagination, and short opaque values rather than raw catalog IDs in component state.
+- Model restart while a worker has accepted active or queued work can interrupt user operations. UI-only protection would leave direct `/model <id>` as a bypass.
+
+Rejected alternatives:
+
+- A combined engine-and-model picker was rejected because engine switches create a fresh ACP session, clear engine-scoped models, and require a different rollback boundary.
+- Calling `omp models --json` from the bot was rejected because the ACP-advertised session catalog is the runtime authority and already respects the selected profile, CWD, extensions, and compatibility path.
+- Immediate switching from a select menu was rejected because one misclick can restart a thread/session.
+- Name-based inference of vision, reasoning, context, cost, or provider was rejected. Unknown Kiro IDs remain selectable under Other; OMP routing comes only from the exact selector prefix.
+
+Current scope:
+
+- Slash `/model` with no ID and `/models` use the private panel. Advanced slash `/model <id>` and text `!model <id>` remain supported and share Manager validation and busy rules.
+- Panel state binds requester, guild, target, and engine; expires after inactivity; stores catalogs behind opaque tokens; revalidates target engine and catalog on Apply; and uses empty allowed mentions.
+- Kiro may enrich active ACP entries with context and credit metadata from `kiro-cli chat --list-models`, but active ACP availability remains authoritative. OMP inactive catalogs continue to use `session/options` or the temporary-session fallback.
+- Active or queued worker/agent work blocks model changes. Failed restart restores the previous session and attempts to restore the previous agent.
+
+Future trigger:
+
+- Revisit cross-engine selection only if the product adds a single atomic Manager transaction that validates, switches engine and model, and restores the complete prior runtime on failure.
+- Add OMP role or preset management as a separate feature only when ACP advertises a stable role contract; do not mix local profile configuration into model selection.
+
+Verification:
+
+- Regression coverage must include Kiro metadata/default handling, OMP provider grouping, 25-item limits, provider/model pagination, filtering, requester and target binding, expiry, stale engine/catalog rejection, busy channel/thread work, same-model no-op, restart rollback, locale parity, docs, and real Discord component rendering.
+
 ### Scheduled Work Separates Owner Scope From Delivery Target
 
 Decision:

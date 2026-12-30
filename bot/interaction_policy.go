@@ -1,6 +1,10 @@
 package bot
 
-import "github.com/bwmarrin/discordgo"
+import (
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+)
 
 type commandVisibility int
 
@@ -44,6 +48,9 @@ func (b *Bot) slashCommandManagerAllowed(ds *discordgo.Session, userID, targetID
 }
 
 func commandResponseVisibility(name string, args string) commandVisibility {
+	if name == "model" && strings.TrimSpace(args) == "" {
+		return commandVisibilityPrivate
+	}
 	switch name {
 	case "help", "status", "usage", "usage-history", "doctor", "audit", "mcp", "steering", "cwd", "models", "agent", "thinking",
 		"webhook", "webshare", "session", "memory", "flashmemory", "a2a", "cron-list", "cron-run", "cron-prompt", "monitor-list", "monitor-run", "monitor-prompt", "remind":

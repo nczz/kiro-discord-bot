@@ -1633,6 +1633,8 @@ func (b *Bot) handleInteraction(ds *discordgo.Session, i *discordgo.InteractionC
 			b.handleSteeringCreateModalSubmit(ds, i, strings.TrimPrefix(customID, steeringCustomPrefix+":create_modal:"))
 		} else if strings.HasPrefix(customID, steeringCustomPrefix+":modal:") {
 			b.handleSteeringModalSubmit(ds, i, strings.TrimPrefix(customID, steeringCustomPrefix+":modal:"))
+		} else if strings.HasPrefix(customID, modelCustomPrefix+":") {
+			b.handleModelSearchModal(ds, i)
 		}
 	case discordgo.InteractionMessageComponent:
 		customID := i.MessageComponentData().CustomID
@@ -1648,6 +1650,8 @@ func (b *Bot) handleInteraction(ds *discordgo.Session, i *discordgo.InteractionC
 			b.handleA2AComponent(ds, i)
 		} else if strings.HasPrefix(customID, skillComponentPrefix+":") {
 			b.handleSkillComponent(ds, i)
+		} else if strings.HasPrefix(customID, modelCustomPrefix+":") {
+			b.handleModelComponent(ds, i)
 		} else if strings.HasPrefix(customID, "cronp_") {
 			b.handleCronPromptButton(ds, i)
 		} else if strings.HasPrefix(customID, "monp_") {
@@ -1842,6 +1846,8 @@ func (b *Bot) handleSlashCommand(ds *discordgo.Session, i *discordgo.Interaction
 		argsForVisibility = mcpArgsFromSlashOptions(data.Options)
 	} else if data.Name == "steering" {
 		argsForVisibility = steeringArgsFromSlashOptions(data.Options)
+	} else if data.Name == "model" && len(data.Options) > 0 {
+		argsForVisibility = data.Options[0].StringValue()
 	}
 	visibility := commandResponseVisibility(data.Name, argsForVisibility)
 	err := ds.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{

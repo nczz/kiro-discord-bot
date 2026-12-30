@@ -38,15 +38,17 @@ In `folded` mode, streamed ACP thought chunks are reconstructed into a bounded r
 
 | Command | Purpose |
 | --- | --- |
-| `/model` | Show the current model. |
-| `/model <model-id>` | Switch the model for the current channel/thread agent. Kiro can use its fallback model list; OMP validates model IDs from the active ACP session. |
-| `/models` | List available models. Kiro can fall back to `kiro-cli`; for an inactive OMP scope the bot uses a short-lived ACP probe. Agents with `session/options` are queried without creating a session; older agents fall back to a temporary session. |
+| `/model` | Open the private Model Center for the current channel/thread engine. Browse by Kiro family or exact OMP provider route, search, select, review, and apply. |
+| `/model <model-id>` | Advanced direct switch for the current channel/thread agent. Kiro can use its fallback model list; OMP validates the exact `provider/model-id` from the ACP session. Active or queued work blocks the switch. |
+| `/models` | Open the same private Model Center as `/model`. Kiro can fall back to `kiro-cli`; for an inactive OMP scope the bot uses a short-lived ACP probe. Agents with `session/options` are queried without creating a session; older agents fall back to a temporary session. |
 | `/agent` | List available modes for the current channel/thread agent. |
 | `/agent <mode-id>` | Switch agent mode, such as planner/guide modes or OMP modes advertised by the active ACP session. |
 | `/thinking` | List the reasoning-effort levels advertised by the active ACP session. |
 | `/thinking <level>` | Switch reasoning effort after validating the current, model-dependent choice list. OMP advertises this as the `thought_level` config category; unsupported agents fail closed. |
 | `/engine` | Show the current agent engine (kiro/omp) and which engines are enabled. |
 | `/engine <kiro_or_omp>` | Switch the engine for this channel/thread (only engines listed in `AGENT_ENGINES_ENABLED`). Starts a fresh session on the new engine; recent conversation context is replayed. |
+
+The Model Center only browses the current engine. Use `/engine` separately when changing between Kiro and OMP; engine switches clear the engine-scoped model selection. Kiro's `auto` is an engine model choice. An OMP selector such as `kiro/auto` means the OMP engine is using its Kiro provider route—it does not switch the target to the Kiro engine. OMP roles such as `default`, `smol`, `slow`, and `plan` are routing configuration, not model IDs in this panel.
 
 ## Memory and Steering
 
