@@ -87,7 +87,13 @@ func (m *MonitorTask) Name() string { return "monitor" }
 func (m *MonitorTask) ShouldRun(_ time.Time) bool { return true }
 
 func (m *MonitorTask) Run() error {
-	if created := m.store.IngestPending(); len(created) > 0 {
+	var handlers *MonitorPendingHandlers
+	if auditor, ok := m.deps.(interface {
+		RecordScheduleMutationAudit(ScheduleMutationAuditEvent) error
+	}); ok {
+		handlers = &MonitorPendingHandlers{Audit: auditor.RecordScheduleMutationAudit}
+	}
+	if created := m.store.IngestPending(handlers); len(created) > 0 {
 		for _, id := range created {
 			if job, ok := m.store.Get(id); ok {
 				m.RecalcNextRun(job)
@@ -226,8 +232,9 @@ func (m *MonitorTask) execute(job *MonitorJob, now time.Time) {
 	if guildID == "" {
 		guildID = m.guildID
 	}
-	if msg, rejected := m.deps.UsageLimitRejection(guildID, job.CreatedByID); rejected {
-		log.Printf("[monitor] blocked job %s (%s): usage limit exceeded for user %s", job.ID, job.Name, job.CreatedByID)
+	accountableUserID := job.AccountableUserID()
+	if msg, rejected := m.deps.UsageLimitRejection(guildID, accountableUserID); rejected {
+		log.Printf("[monitor] blocked job %s (%s): usage limit exceeded for user %s", job.ID, job.Name, accountableUserID)
 		result := MonitorResult{Reason: msg, InternalSummary: msg}
 		m.deps.RecordMonitorResult(nil, job, "", MonitorStatusError, result, false)
 		m.saveHistory(job.ID, job.HistoryLimit, MonitorHistory{Timestamp: now.Format(time.RFC3339), CheckPrompt: job.CheckPrompt, NotifyWhen: job.NotifyWhen, Status: MonitorStatusError, Reason: msg, InternalSummary: msg, DurationSec: int(time.Since(start).Seconds())})

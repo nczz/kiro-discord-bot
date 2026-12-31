@@ -68,6 +68,9 @@ func TestResolvePrivateThreadRequiresMembershipOrManageThreads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve non-member: %v", err)
 	}
+	if result.CanView() {
+		t.Fatal("private thread non-member can view")
+	}
 	if result.CanRespond() {
 		t.Fatal("private thread non-member can respond")
 	}
@@ -76,6 +79,9 @@ func TestResolvePrivateThreadRequiresMembershipOrManageThreads(t *testing.T) {
 	result, err = Resolve(ds, "peer-bot", privateThread.ID)
 	if err != nil {
 		t.Fatalf("Resolve member: %v", err)
+	}
+	if !result.CanView() {
+		t.Fatal("private thread member with inherited permissions cannot view")
 	}
 	if !result.CanRespond() {
 		t.Fatal("private thread member with inherited permissions cannot respond")

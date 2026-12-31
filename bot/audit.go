@@ -1,11 +1,14 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/nczz/kiro-discord-bot/audit"
+	"github.com/nczz/kiro-discord-bot/heartbeat"
 	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 )
 
@@ -14,6 +17,41 @@ func (b *Bot) recordBotAuditEvent(evt audit.BotEvent) {
 		return
 	}
 	b.auditRecorder.RecordBotEvent(evt)
+}
+
+func (b *Bot) recordScheduleMutationAudit(evt heartbeat.ScheduleMutationAuditEvent) error {
+	if b == nil || b.auditRecorder == nil {
+		return fmt.Errorf("audit recorder is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return b.auditRecorder.RecordBotEventSync(ctx, scheduleMutationBotEvent(evt))
+}
+
+func scheduleMutationBotEvent(evt heartbeat.ScheduleMutationAuditEvent) audit.BotEvent {
+	eventType := "bot_schedule_change_" + strings.TrimSpace(evt.Status)
+	metadata := map[string]any{
+		"action_id":      evt.ActionID,
+		"resource":       evt.Resource,
+		"action":         evt.Action,
+		"changed_fields": evt.ChangedFields,
+	}
+	return audit.BotEvent{
+		Type:            eventType,
+		GuildID:         evt.GuildID,
+		ChannelID:       evt.OwnerChannelID,
+		TargetID:        evt.TargetChannelID,
+		ParentChannelID: evt.OwnerChannelID,
+		JobID:           evt.JobID,
+		UserID:          evt.ActorID,
+		Username:        evt.ActorName,
+		Command:         evt.Action,
+		Source:          evt.Source,
+		Status:          evt.Status,
+		Content:         evt.Content,
+		Error:           evt.Error,
+		Metadata:        metadata,
+	}
 }
 
 func (b *Bot) recordCommandInvoked(ctx cmdCtx, command, source, messageID, interactionID string) {

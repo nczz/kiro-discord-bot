@@ -8,24 +8,26 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"github.com/nczz/kiro-discord-bot/internal/channelmeta"
 	"github.com/nczz/kiro-discord-bot/internal/discordmention"
 	"github.com/nczz/kiro-discord-bot/internal/discordperm"
 )
 
 type botToolsTargetState struct {
-	GuildID               string               `json:"guild_id,omitempty"`
-	TargetChannelID       string               `json:"target_channel_id"`
-	DisableEgress         bool                 `json:"disable_egress,omitempty"`
-	RemoteA2A             bool                 `json:"remote_a2a,omitempty"`
-	AllowMemoryWrite      bool                 `json:"allow_memory_write,omitempty"`
-	DelegationDepth       int                  `json:"delegation_depth,omitempty"`
-	RequesterID           string               `json:"requester_id,omitempty"`
-	RequesterName         string               `json:"requester_name,omitempty"`
-	Source                string               `json:"source,omitempty"`
-	CanManageChannel      bool                 `json:"can_manage_channel,omitempty"`
-	CanManageGuild        bool                 `json:"can_manage_guild,omitempty"`
-	AllowedMentionUserIDs []string             `json:"allowed_mention_user_ids,omitempty"`
-	MentionRefs           []discordmention.Ref `json:"mention_refs,omitempty"`
+	GuildID                  string               `json:"guild_id,omitempty"`
+	TargetChannelID          string               `json:"target_channel_id"`
+	DisableEgress            bool                 `json:"disable_egress,omitempty"`
+	RemoteA2A                bool                 `json:"remote_a2a,omitempty"`
+	AllowMemoryWrite         bool                 `json:"allow_memory_write,omitempty"`
+	DelegationDepth          int                  `json:"delegation_depth,omitempty"`
+	RequesterID              string               `json:"requester_id,omitempty"`
+	RequesterName            string               `json:"requester_name,omitempty"`
+	Source                   string               `json:"source,omitempty"`
+	CanManageChannel         bool                 `json:"can_manage_channel,omitempty"`
+	CanManageGuild           bool                 `json:"can_manage_guild,omitempty"`
+	VisibleScheduleTargetIDs []string             `json:"visible_schedule_target_ids,omitempty"`
+	AllowedMentionUserIDs    []string             `json:"allowed_mention_user_ids,omitempty"`
+	MentionRefs              []discordmention.Ref `json:"mention_refs,omitempty"`
 }
 
 // BotToolsTargetOptions controls dynamic bot-tools delivery state for a live job.
@@ -69,11 +71,11 @@ func writeBotToolsTargetStateWithPolicy(path, targetChannelID string, disableEgr
 	return writeBotToolsTargetStateWithRequester(path, targetChannelID, disableEgress, refs, remoteA2A, allowMemoryWrite, "", "", 0, false, false, guildID)
 }
 
-func writeBotToolsTargetStateWithRequester(path, targetChannelID string, disableEgress bool, refs []discordmention.Ref, remoteA2A bool, allowMemoryWrite bool, requesterID, requesterName string, delegationDepth int, canManageChannel, canManageGuild bool, guildID string) error {
-	return writeBotToolsTargetStateWithRequesterSource(path, targetChannelID, disableEgress, refs, remoteA2A, allowMemoryWrite, requesterID, requesterName, delegationDepth, canManageChannel, canManageGuild, "", guildID)
+func writeBotToolsTargetStateWithRequester(path, targetChannelID string, disableEgress bool, refs []discordmention.Ref, remoteA2A bool, allowMemoryWrite bool, requesterID, requesterName string, delegationDepth int, canManageChannel, canManageGuild bool, guildID string, visibleScheduleTargets ...[]string) error {
+	return writeBotToolsTargetStateWithRequesterSource(path, targetChannelID, disableEgress, refs, remoteA2A, allowMemoryWrite, requesterID, requesterName, delegationDepth, canManageChannel, canManageGuild, "", guildID, visibleScheduleTargets...)
 }
 
-func writeBotToolsTargetStateWithRequesterSource(path, targetChannelID string, disableEgress bool, refs []discordmention.Ref, remoteA2A bool, allowMemoryWrite bool, requesterID, requesterName string, delegationDepth int, canManageChannel, canManageGuild bool, source, guildID string) error {
+func writeBotToolsTargetStateWithRequesterSource(path, targetChannelID string, disableEgress bool, refs []discordmention.Ref, remoteA2A bool, allowMemoryWrite bool, requesterID, requesterName string, delegationDepth int, canManageChannel, canManageGuild bool, source, guildID string, visibleScheduleTargets ...[]string) error {
 	path = strings.TrimSpace(path)
 	targetChannelID = strings.TrimSpace(targetChannelID)
 	if path == "" || targetChannelID == "" {
@@ -86,20 +88,26 @@ func writeBotToolsTargetStateWithRequesterSource(path, targetChannelID string, d
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
+	var visibleTargets []string
+	if len(visibleScheduleTargets) > 0 {
+		visibleTargets = normalizeStrings(visibleScheduleTargets[0])
+	}
+
 	raw, err := json.Marshal(botToolsTargetState{
-		GuildID:               strings.TrimSpace(guildID),
-		TargetChannelID:       targetChannelID,
-		DisableEgress:         disableEgress,
-		RemoteA2A:             remoteA2A,
-		AllowMemoryWrite:      allowMemoryWrite,
-		DelegationDepth:       delegationDepth,
-		RequesterID:           strings.TrimSpace(requesterID),
-		RequesterName:         strings.TrimSpace(requesterName),
-		Source:                strings.TrimSpace(source),
-		CanManageChannel:      canManageChannel,
-		CanManageGuild:        canManageGuild,
-		AllowedMentionUserIDs: discordmention.UserIDs(refs),
-		MentionRefs:           discordmention.NormalizeRefs(refs),
+		GuildID:                  strings.TrimSpace(guildID),
+		TargetChannelID:          targetChannelID,
+		DisableEgress:            disableEgress,
+		RemoteA2A:                remoteA2A,
+		AllowMemoryWrite:         allowMemoryWrite,
+		DelegationDepth:          delegationDepth,
+		RequesterID:              strings.TrimSpace(requesterID),
+		RequesterName:            strings.TrimSpace(requesterName),
+		Source:                   strings.TrimSpace(source),
+		CanManageChannel:         canManageChannel,
+		CanManageGuild:           canManageGuild,
+		VisibleScheduleTargetIDs: visibleTargets,
+		AllowedMentionUserIDs:    discordmention.UserIDs(refs),
+		MentionRefs:              discordmention.NormalizeRefs(refs),
 	})
 	if err != nil {
 		return err
@@ -163,6 +171,52 @@ func botToolsRequesterPermissions(ds *discordgo.Session, userID, targetID, fallb
 		}
 	}
 	return canManageChannel, canManageGuild
+}
+
+func botToolsVisibleScheduleTargets(ds *discordgo.Session, userID, ownerChannelID, currentTargetID, statePath string) []string {
+	userID = strings.TrimSpace(userID)
+	ownerChannelID = strings.TrimSpace(ownerChannelID)
+	currentTargetID = strings.TrimSpace(currentTargetID)
+	if ds == nil || userID == "" || ownerChannelID == "" {
+		return nil
+	}
+	candidates := map[string]struct{}{ownerChannelID: {}}
+	if currentTargetID != "" {
+		candidates[currentTargetID] = struct{}{}
+	}
+	dataDir := filepath.Dir(filepath.Dir(strings.TrimSpace(statePath)))
+	metadata, _ := channelmeta.Read(dataDir)
+	raw, err := os.ReadFile(filepath.Join(dataDir, "cron", "cron.json"))
+	if err == nil {
+		var jobs map[string]struct {
+			OwnerChannelID  string `json:"owner_channel_id"`
+			TargetChannelID string `json:"channel_id"`
+			OneShot         bool   `json:"one_shot"`
+		}
+		if json.Unmarshal(raw, &jobs) == nil {
+			for _, job := range jobs {
+				ownerID := strings.TrimSpace(job.OwnerChannelID)
+				targetID := strings.TrimSpace(job.TargetChannelID)
+				if ownerID == "" {
+					ownerID = targetID
+					if parentID := strings.TrimSpace(metadata[targetID].ParentChannelID); parentID != "" {
+						ownerID = parentID
+					}
+				}
+				if job.OneShot && ownerID == ownerChannelID && targetID != "" {
+					candidates[targetID] = struct{}{}
+				}
+			}
+		}
+	}
+	visible := make([]string, 0, len(candidates))
+	for targetID := range candidates {
+		result, err := discordperm.Resolve(ds, userID, targetID)
+		if err == nil && result.CanView() {
+			visible = append(visible, targetID)
+		}
+	}
+	return normalizeStrings(visible)
 }
 
 func botToolsPermissionsForTarget(ds *discordgo.Session, userID, targetID string) (bool, bool, bool) {

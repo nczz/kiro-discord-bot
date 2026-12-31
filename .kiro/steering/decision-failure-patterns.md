@@ -101,8 +101,8 @@ Verification:
 Decision:
 
 - Every scheduled job has a parent-channel owner and a Discord delivery target. Recurring jobs normally use the same channel for both; a reminder created in a thread is owned by the parent channel and delivered to that exact thread.
-- Parent-channel schedule listings aggregate all jobs owned by the channel, including reminders delivered to child threads. Thread listings include parent recurring jobs as read-only context and reminders for that exact thread, never sibling-thread reminders.
-- Schedule controls are reauthorized by the scheduler at mutation time. Channel managers manage recurring jobs from the parent channel and may manage reminders from the parent aggregate or exact delivery thread; an ordinary reminder creator may view and manage only their own reminder.
+- Discord slash schedule listings aggregate all owner jobs in the parent channel; thread slash views include parent recurring jobs as read-only context and reminders for that exact thread, never sibling-thread reminders. Bot-tools MCP instead exposes the visible owner inventory because its output remains inside the requesting agent turn.
+- Schedule controls are reauthorized by the scheduler at mutation time. Discord slash/buttons/WebShare keep creator/manager authorization and thread-local presentation. Bot-tools MCP uses a separate explicit mode: when the corresponding schedule tool is exposed, any authenticated local member of the owner channel may list, create, or update across creators; reminder visibility still requires access to its delivery target, and delete remains creator-or-manager only.
 
 Context:
 
@@ -113,7 +113,7 @@ Context:
 Rejected alternatives:
 
 - Special-casing one requester, reminder, thread, or manager ID was rejected because the defect was in the shared ownership model.
-- Showing every sibling-thread reminder in every thread was rejected because it leaks unrelated thread-local work and creates a noisy local view.
+- Showing every sibling-thread reminder in Discord's thread-local slash UI was rejected because it leaks unrelated private-thread work and creates a noisy local view. MCP may list sibling reminders only when fresh task context says the requester can view each delivery target.
 - Treating a scheduler-created execution thread as the job owner or delivery target was rejected because deleting that output thread should allow recreation, not disable the recurring job.
 - Authorizing buttons only when `/cron-list` is rendered was rejected because Discord components can outlive permission changes.
 - Allowing child-thread controls to mutate parent recurring jobs was rejected because a local thread view should not carry parent-scope destructive authority.
@@ -124,7 +124,8 @@ Current scope:
 - Persistence keeps legacy `channel_id` as the delivery-target JSON key and adds `owner_channel_id`; legacy one-shot reminders recover owners from channel metadata and live Gateway state.
 - Scheduler runtime initialization, CWD, temporary agents, and usage attribution use the owner. Availability checks and notifications use the delivery target. Agent-backed reminders reuse an existing delivery thread rather than creating a nested thread.
 - Deleting an owner disables every owned schedule. Deleting a delivery thread disables reminders targeted there. Deleting a scheduler-created execution thread clears only its reusable reference.
-- Discord, WebShare, and bot-tools use the same parent aggregate/thread-local scope and creator/manager visibility rules. Recurring cron mutations remain manager-only and require parent-channel context.
+- Discord slash/buttons and WebShare use the parent aggregate/thread-local creator/manager rules. Bot-tools MCP tool exposure is the ordinary-member grant boundary for owner-scoped list/create/update of cron, reminder, and monitor resources. It rejects remote A2A and background scheduled-agent contexts, filters reminder targets through current Discord visibility/private-thread membership, and never widens destructive delete beyond creator-or-manager.
+- MCP schedule mutations synchronously persist a queued audit event before publishing pending work, then record applied/rejected status from the maintenance loop. Audit unavailability fails closed. Creator identity is immutable; a substantive shared update transfers future usage accountability to the updater.
 - Discord `/cron-list` sorts by next run and name, renders at most four jobs as Components V2 containers with each job's controls directly beneath its text, places navigation after all job containers, and re-renders the current page after mutations.
 - Permanent deletion requires a confirmation interaction and repeats scheduler authorization at confirmation time.
 - Reminder confirmations expose the absolute time, timezone, delivery target, execution mode, and management command. Editing content without changing a relative time expression preserves the original absolute deadline.
@@ -132,11 +133,11 @@ Current scope:
 
 Future trigger:
 
-- Revisit the model only if schedules need multiple delivery targets, cross-parent ownership, role-based sharing beyond creator/manager, or a server-wide schedule inventory. Extend the explicit owner/target contract instead of overloading one Discord ID again.
+- Revisit the model only if schedules need multiple delivery targets, cross-parent ownership, role-based grants narrower than exposed-tool channel membership, or a server-wide schedule inventory. Extend the explicit owner/target and caller-surface authorization contracts instead of overloading one Discord ID again.
 
 Verification:
 
-- Regression coverage must prove legacy migration, deterministic pagination, parent aggregation, sibling exclusion, creator filtering, GM/manager access, thread read-only recurring jobs, confirmation-time reauthorization, stable recurring lookup, unchanged relative deadlines, MCP parity, existing-thread reuse, and distinct owner/delivery lifecycle behavior.
+- Regression coverage must prove legacy migration, deterministic slash pagination, parent aggregation, slash creator filtering, GM/manager access, thread read-only recurring jobs, confirmation-time reauthorization, stable recurring lookup, unchanged relative deadlines, MCP shared listing/update, private-thread exclusion, creator/manager-only delete, durable queued/applied audit, accountability transfer, remote/background denial, existing-thread reuse, and distinct owner/delivery lifecycle behavior.
 
 ### Strict Pure mcp-discord
 

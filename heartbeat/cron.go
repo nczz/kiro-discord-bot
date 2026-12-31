@@ -95,6 +95,11 @@ func (c *CronTask) Run() error {
 		},
 		DeleteJob: c.deleteJobLocked,
 	}
+	if auditor, ok := c.deps.(interface {
+		RecordScheduleMutationAudit(ScheduleMutationAuditEvent) error
+	}); ok {
+		handlers.Audit = auditor.RecordScheduleMutationAudit
+	}
 	created := c.store.IngestPending(handlers)
 	c.mutationMu.Unlock()
 	for _, id := range created {
@@ -177,11 +182,15 @@ func (c *CronTask) updateReminderLocked(req ReminderUpdateRequest) (*CronJob, er
 
 // JobMutationRequest carries authenticated Discord scope for schedule controls.
 type JobMutationRequest struct {
-	JobID                 string
-	ContextOwnerChannelID string
-	ContextTargetID       string
-	ActorID               string
-	CanManageChannel      bool
+	JobID                  string
+	ContextOwnerChannelID  string
+	ContextTargetID        string
+	ActorID                string
+	ActorName              string
+	CanManageChannel       bool
+	AllowChannelMember     bool
+	AllowCreator           bool
+	TransferAccountability bool
 }
 
 // CronJobUpdateRequest carries a recurring-job update after authorization.
@@ -219,12 +228,9 @@ func (c *CronTask) authorizeJobMutationLocked(req JobMutationRequest) (*CronJob,
 	if actorID == "" {
 		return nil, ErrCronMutationForbidden
 	}
-	if job.OneShot {
-		creatorID := strings.TrimSpace(job.CreatedByID)
-		if !req.CanManageChannel && (creatorID == "" || creatorID != actorID) {
-			return nil, ErrCronMutationForbidden
-		}
-	} else if !req.CanManageChannel {
+	creatorID := strings.TrimSpace(job.CreatedByID)
+	creatorAuthorized := creatorID != "" && creatorID == actorID && (job.OneShot || req.AllowCreator)
+	if !req.CanManageChannel && !req.AllowChannelMember && !creatorAuthorized {
 		return nil, ErrCronMutationForbidden
 	}
 	return job, nil
@@ -272,9 +278,21 @@ func (c *CronTask) updateCronJobLocked(req CronJobUpdateRequest) (*CronJob, erro
 	if job.OneShot {
 		return nil, ErrCronMutationOneShot
 	}
+	wasEnabled := job.Enabled
 	recalc, err := ApplyCronUpdate(job, req.Update)
 	if err != nil {
 		return nil, err
+	}
+	if req.TransferAccountability && cronUpdateTransfersAccountability(req.Update, wasEnabled) {
+		actorName := strings.TrimSpace(req.ActorName)
+		if actorName == "" {
+			actorName = strings.TrimSpace(req.ActorID)
+		}
+		job.AccountableBy = actorName
+		job.AccountableByID = strings.TrimSpace(req.ActorID)
+		job.LastModifiedBy = actorName
+		job.LastModifiedByID = strings.TrimSpace(req.ActorID)
+		job.LastModifiedAt = time.Now().In(c.location).Format(time.RFC3339)
 	}
 	if req.Model != nil {
 		job.Model = strings.TrimSpace(*req.Model)
@@ -287,6 +305,13 @@ func (c *CronTask) updateCronJobLocked(req CronJobUpdateRequest) (*CronJob, erro
 		c.recalcNextRunAfter(job, time.Now().In(c.location))
 	}
 	return job, nil
+}
+
+func cronUpdateTransfersAccountability(update CronUpdate, wasEnabled bool) bool {
+	if update.Schedule != nil || update.Prompt != nil {
+		return true
+	}
+	return update.Enabled != nil && !wasEnabled && *update.Enabled
 }
 
 // DeleteJob removes an authorized schedule that is not currently executing.
@@ -444,7 +469,7 @@ func (c *CronTask) execute(job *CronJob, now time.Time) {
 	}
 	prompt := c.buildPrompt(job, history)
 
-	userID := job.CreatedByID
+	userID := job.AccountableUserID()
 	if userID == "" {
 		userID = job.MentionID
 	}

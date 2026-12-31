@@ -71,14 +71,14 @@ The scheduler rechecks authorization whenever a control is used. An agent-backed
 
 ## Advanced: MCP-created jobs
 
-Agents can manage schedules through bot-tools only when the channel policy allows those tools. Listing and mutation tools require authenticated local Discord requester context. Recurring cron creation, updates, and deletion require channel-management permission; reminder creators may list, update, or delete their own reminders. Monitor bot-tools also require Discord Manage Channels permission for the target channel:
+Agents can manage schedules through bot-tools only when channel policy exposes those tools. Tool exposure grants normal use to every authenticated local Discord member in that owner channel: members may list, create, and update recurring cron jobs, reminders, and monitors across creators. Reminder rows are returned only for delivery targets the requester can view, including private-thread membership checks. Remote A2A tasks and scheduled/background agents cannot use this authority. Delete tools remain default-off and, when exposed, still require the immutable creator or a channel manager:
 
 - `bot_create_reminder`: create a one-time reminder such as "in 10 minutes" or "tomorrow 09:00".
 - `bot_update_reminder`: update a still-pending one-time reminder's name, future delivery time, content, enabled state, or mentioned user. The call queues the update; the scheduler normally applies it within 60 seconds.
 - `bot_create_cron`: create a recurring job that should visibly post every run.
 - `bot_create_monitor`: create a recurring background check that must stay silent unless `notify_when` matches.
 
-Create, update, and delete operations are written as pending actions. The bot's maintenance loop applies them to the same channel-scoped stores used by slash commands. A reminder update is rejected if the authenticated requester is neither its creator nor a channel manager, if the delivery target differs, or if execution has already started.
+Create, update, and delete operations are written as pending actions. Before queueing, the bot synchronously records the authenticated actor, action ID, resource, operation, and changed fields; audit failure rejects the call. The maintenance loop revalidates scope and running state, applies the action to the same channel-scoped stores used by slash commands, and records applied or rejected status. The immutable creator remains provenance. The last member who changes execution content/schedule or resumes a job becomes accountable for future usage. Slash commands, buttons, and WebShare retain their existing manager/creator authorization and are not widened by this MCP-only contract.
 
 During a silent monitor check, bot-tools write actions are disabled. The agent can read allowed context, but it cannot queue Discord egress, cron/reminder changes, monitor changes, or persistent memory writes; the bot alone decides whether to notify after parsing the monitor JSON result.
 

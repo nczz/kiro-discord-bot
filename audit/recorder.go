@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -104,6 +105,23 @@ func (r *Recorder) RecordBotEvent(evt BotEvent) {
 	default:
 		log.Printf("[audit] dropped bot event queue_full type=%s", evt.Type)
 	}
+}
+
+// RecordBotEventSync persists a control-plane event before the caller proceeds.
+// It is reserved for mutations whose authorization contract requires durable audit.
+func (r *Recorder) RecordBotEventSync(ctx context.Context, evt BotEvent) error {
+	if r == nil || r.store == nil {
+		return errors.New("audit recorder is unavailable")
+	}
+	if evt.Type == "" {
+		return errors.New("audit event type is required")
+	}
+	select {
+	case <-r.done:
+		return errors.New("audit recorder is closed")
+	default:
+	}
+	return r.store.RecordBotEvent(ctx, evt)
 }
 
 func (r *Recorder) RecentTimeline(ctx context.Context, targetID string, limit int) ([]TimelineEvent, error) {

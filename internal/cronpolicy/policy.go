@@ -59,7 +59,7 @@ func ReminderToolDescription(tz string) string {
 // ReminderUpdateToolDescription returns the bot_update_reminder tool description.
 func ReminderUpdateToolDescription(tz string) string {
 	tz = TimezoneName(tz)
-	return fmt.Sprintf("Update, pause, or resume an existing one-time reminder without deleting and recreating it. First call bot_list_cron to obtain the exact one-shot job_id and current values. Send only fields the user asked to change; omitted fields remain unchanged. The reminder must belong to the current Discord channel or thread and can only be changed by its creator or a channel manager. Set enabled=false to pause it. Resuming requires a future reminder time. Updates are queued and must not be reported as applied until the scheduler processes them. Interpret time in the bot cron timezone %s.", tz)
+	return fmt.Sprintf("Update, pause, or resume an existing visible one-time reminder without deleting and recreating it. First call bot_list_cron to obtain the exact one-shot job_id and current values. Send only fields the user asked to change; omitted fields remain unchanged. This requires authenticated local Discord requester context and the reminder delivery target must be visible to that requester. Set enabled=false to pause it. Resuming requires a future reminder time. Updates are queued and must not be reported as applied until the scheduler processes them. Interpret time in the bot cron timezone %s.", tz)
 }
 
 // ReminderTimeFieldDescription returns the JSON schema description for one-time reminder time fields.

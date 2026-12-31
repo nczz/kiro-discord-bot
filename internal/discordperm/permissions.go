@@ -92,6 +92,15 @@ func Resolve(ds *discordgo.Session, userID, targetID string) (Result, error) {
 	return result, nil
 }
 
+// CanView reports whether the user may see the target, including private-thread
+// membership semantics that are not represented by parent overwrites alone.
+func (r Result) CanView() bool {
+	if r.Permissions&discordgo.PermissionViewChannel == 0 {
+		return false
+	}
+	return r.Kind != TargetPrivateThread || r.PrivateMember || r.Permissions&discordgo.PermissionManageThreads != 0
+}
+
 // CanRespond reports whether the user can visibly respond in the target.
 func (r Result) CanRespond() bool {
 	if r.Archived && r.Locked && r.Permissions&discordgo.PermissionManageThreads == 0 {

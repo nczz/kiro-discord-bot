@@ -512,7 +512,7 @@ func TestMonitorStoreIngestPendingCreateNormalizesSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ids := store.IngestPending()
+	ids := store.IngestPending(nil)
 	if len(ids) != 1 {
 		t.Fatalf("recalc ids = %+v, want one", ids)
 	}
@@ -522,6 +522,91 @@ func TestMonitorStoreIngestPendingCreateNormalizesSchedule(t *testing.T) {
 	}
 	if job.Schedule != "*/5 * * * *" || job.ScheduleHuman != "*/5 * * * *" || !job.Enabled || job.ThreadID != "" || job.LastCheckAt != "" || job.LastNotifyAt != "" || job.RunOnce {
 		t.Fatalf("unexpected ingested monitor: %+v", job)
+	}
+}
+
+func TestMonitorStoreMCPSharedUpdateTransfersAccountabilityAndAudits(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewMonitorStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &MonitorJob{
+		ID: "monitor-1", Name: "CI", ChannelID: "channel-1", GuildID: "guild-1",
+		Schedule: "*/5 * * * *", ScheduleHuman: "*/5 * * * *", CheckPrompt: "old",
+		NotifyWhen: "fails", Enabled: true, CreatedByID: "creator-1",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	pendingDir := filepath.Join(dir, "monitor", "pending")
+	if err := os.MkdirAll(pendingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	checkPrompt := "new"
+	action := MonitorPendingAction{
+		Action: "update", ActionID: "action-1", GuildID: "guild-1", JobID: job.ID,
+		ChannelID: "channel-1", ActorID: "member-2", ActorName: "alice", Source: "bot_tools_mcp",
+		AllowChannelMember: true, TransferAccountability: true,
+		Update: &MonitorUpdate{CheckPrompt: &checkPrompt},
+	}
+	raw, _ := json.Marshal(action)
+	if err := os.WriteFile(filepath.Join(pendingDir, "update.json"), raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var events []ScheduleMutationAuditEvent
+	store.IngestPending(&MonitorPendingHandlers{Audit: func(event ScheduleMutationAuditEvent) error {
+		events = append(events, event)
+		return nil
+	}})
+	updated, ok := store.Get(job.ID)
+	if !ok || updated.CreatedByID != "creator-1" || updated.AccountableByID != "member-2" ||
+		updated.LastModifiedByID != "member-2" || updated.CheckPrompt != "new" {
+		t.Fatalf("shared monitor update = %+v ok=%v", updated, ok)
+	}
+	if len(events) != 1 || events[0].Status != "applied" || events[0].ActorID != "member-2" ||
+		len(events[0].ChangedFields) != 1 || events[0].ChangedFields[0] != "check_prompt" {
+		t.Fatalf("monitor audit events = %+v", events)
+	}
+}
+
+func TestMonitorStoreDeleteRemainsCreatorOrManagerOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewMonitorStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &MonitorJob{
+		ID: "monitor-1", Name: "CI", ChannelID: "channel-1", GuildID: "guild-1",
+		Schedule: "*/5 * * * *", CheckPrompt: "check", NotifyWhen: "fails",
+		Enabled: true, CreatedByID: "creator-1",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	pendingDir := filepath.Join(dir, "monitor", "pending")
+	if err := os.MkdirAll(pendingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeDelete := func(name, actor string) {
+		t.Helper()
+		raw, _ := json.Marshal(MonitorPendingAction{
+			Action: "delete", JobID: job.ID, ChannelID: "channel-1",
+			ActorID: actor, AllowCreator: true,
+		})
+		if err := os.WriteFile(filepath.Join(pendingDir, name), raw, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeDelete("member.json", "member-2")
+	store.IngestPending(nil)
+	if _, ok := store.Get(job.ID); !ok {
+		t.Fatal("non-creator deleted monitor")
+	}
+	writeDelete("creator.json", "creator-1")
+	store.IngestPending(nil)
+	if _, ok := store.Get(job.ID); ok {
+		t.Fatal("creator could not delete monitor")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/bwmarrin/discordgo"
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/nczz/kiro-discord-bot/audit"
@@ -452,9 +453,6 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if !actor.CanManageChannel {
-				return mcp.NewToolResultError("scheduled task creation requires Discord channel management permission"), nil
-			}
 			name, _ := req.RequireString("name")
 			schedule, _ := req.RequireString("schedule")
 			prompt, _ := req.RequireString("prompt")
@@ -466,7 +464,10 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			guildID, _ := req.RequireString("guild_id")
 			createdBy, _ := req.RequireString("created_by")
 			action := pendingAction{
-				Action: "create",
+				Action:    "create",
+				ActorID:   actor.RequesterID,
+				ActorName: actor.RequesterName,
+				Source:    "bot_tools_mcp",
 				Job: &pendingJob{
 					Name:            strings.TrimSpace(name),
 					Schedule:        strings.TrimSpace(schedule),
@@ -481,7 +482,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writePending(dataDir(), action); err != nil {
+			if err := queueAuditedPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Scheduled task %q created (schedule: %s). It will activate within 60 seconds.", strings.TrimSpace(name), strings.TrimSpace(schedule))), nil
@@ -526,7 +527,10 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				name = reminderName(content)
 			}
 			action := pendingAction{
-				Action: "create_reminder",
+				Action:    "create_reminder",
+				ActorID:   actor.RequesterID,
+				ActorName: actor.RequesterName,
+				Source:    "bot_tools_mcp",
 				Job: &pendingJob{
 					Name:            name,
 					ScheduleHuman:   strings.TrimSpace(timeInput),
@@ -544,7 +548,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writePending(dataDir(), action); err != nil {
+			if err := queueAuditedPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("One-time reminder %q queued for creation at %s. The scheduler will apply it within 60 seconds.", name, target.In(cronLocation(cronTZ)).Format("2006/01/02 15:04"))), nil
@@ -565,12 +569,11 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err := validateBoundChannel(channelID); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			targetChannelID := deliveryChannelID(channelID)
 			job, err := readCronJob(dataDir(), strings.TrimSpace(jobID))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := authorizeReminderUpdate(job, targetChannelID, actor); err != nil {
+			if err := authorizeReminderUpdate(job, actor); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 
@@ -626,14 +629,18 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			action := pendingAction{
-				Action:           "update_reminder",
-				JobID:            strings.TrimSpace(jobID),
-				ContextChannelID: targetChannelID,
-				ReminderUpdate:   update,
-				ActorID:          strings.TrimSpace(actor.RequesterID),
-				CanManageChannel: actor.CanManageChannel,
+				Action:                 "update_reminder",
+				JobID:                  strings.TrimSpace(jobID),
+				ContextChannelID:       strings.TrimSpace(job.TargetChannelID),
+				ReminderUpdate:         update,
+				ActorID:                strings.TrimSpace(actor.RequesterID),
+				ActorName:              actor.RequesterName,
+				Source:                 "bot_tools_mcp",
+				CanManageChannel:       actor.CanManageChannel,
+				AllowChannelMember:     true,
+				TransferAccountability: true,
 			}
-			if err := writePending(dataDir(), action); err != nil {
+			if err := queueAuditedPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("One-time reminder %q queued for update. The scheduler will apply it within 60 seconds.", strings.TrimSpace(jobID))), nil
@@ -648,9 +655,6 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			actor, err := authenticatedScheduleActorFor("scheduled task update")
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
-			}
-			if !actor.CanManageChannel {
-				return mcp.NewToolResultError("scheduled task update requires Discord channel management permission"), nil
 			}
 			jobID, _ := req.RequireString("job_id")
 			channelID, _ := req.RequireString("channel_id")
@@ -688,17 +692,21 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				update.Enabled = &v
 			}
 			action := pendingAction{
-				Action:           "update",
-				JobID:            strings.TrimSpace(jobID),
-				ContextChannelID: ownerChannelID,
-				Update:           update,
-				ActorID:          actor.RequesterID,
-				CanManageChannel: actor.CanManageChannel,
+				Action:                 "update",
+				JobID:                  strings.TrimSpace(jobID),
+				ContextChannelID:       ownerChannelID,
+				Update:                 update,
+				ActorID:                actor.RequesterID,
+				ActorName:              actor.RequesterName,
+				Source:                 "bot_tools_mcp",
+				CanManageChannel:       actor.CanManageChannel,
+				AllowChannelMember:     true,
+				TransferAccountability: true,
 			}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writePending(dataDir(), action); err != nil {
+			if err := queueAuditedPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Cron job %q queued for update. The update will apply within 60 seconds.", strings.TrimSpace(jobID))), nil
@@ -706,7 +714,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 	)
 	s.AddTool(
 		mcp.NewTool(ToolListCron,
-			mcp.WithDescription("List recurring cron jobs owned by the bound parent channel and one-time reminders delivered to the current Discord channel or thread"),
+			mcp.WithDescription("List recurring cron jobs and one-time reminders owned by the bound parent channel. Reminder results are limited to delivery targets visible to the authenticated local Discord requester."),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Discord channel or thread ID from context")),
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithDestructiveHintAnnotation(false),
@@ -723,7 +731,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			jobs, err := listCronJobs(dataDir(), ownerChannelID, deliveryChannelID(channelID), actor.RequesterID, actor.CanManageChannel)
+			jobs, err := listCronJobs(dataDir(), ownerChannelID, actor.VisibleScheduleTargetIDs)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -758,7 +766,10 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			action := heartbeat.MonitorPendingAction{
-				Action: "create",
+				Action:    "create",
+				ActorID:   actor.RequesterID,
+				ActorName: actor.RequesterName,
+				Source:    "bot_tools_mcp",
 				Job: &heartbeat.MonitorJob{
 					Name:        strings.TrimSpace(name),
 					Schedule:    strings.TrimSpace(schedule),
@@ -773,7 +784,7 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err := validateMonitorPendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writeMonitorPending(dataDir(), action); err != nil {
+			if err := queueAuditedMonitorPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Monitor %q queued for creation. It will activate within 60 seconds, check silently, and notify only when its condition matches.", strings.TrimSpace(name))), nil
@@ -830,14 +841,26 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 				}
 				update.Enabled = &v
 			}
-			if _, err := authenticatedMonitorActor(); err != nil {
+			actor, err := authenticatedMonitorActor()
+			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			action := heartbeat.MonitorPendingAction{Action: "update", JobID: strings.TrimSpace(jobID), ChannelID: ownerChannelID, Update: update}
+			action := heartbeat.MonitorPendingAction{
+				Action:                 "update",
+				JobID:                  strings.TrimSpace(jobID),
+				ChannelID:              ownerChannelID,
+				Update:                 update,
+				ActorID:                actor.RequesterID,
+				ActorName:              actor.RequesterName,
+				Source:                 "bot_tools_mcp",
+				CanManageChannel:       actor.CanManageChannel,
+				AllowChannelMember:     true,
+				TransferAccountability: true,
+			}
 			if err := validateMonitorPendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writeMonitorPending(dataDir(), action); err != nil {
+			if err := queueAuditedMonitorPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Monitor %q queued for update. The update will apply within 60 seconds.", strings.TrimSpace(jobID))), nil
@@ -881,18 +904,32 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if _, err := authenticatedMonitorActor(); err != nil {
+			actor, err := authenticatedMonitorActor()
+			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			job, err := readMonitorJob(dataDir(), strings.TrimSpace(jobID))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if strings.TrimSpace(job.ChannelID) != ownerChannelID ||
+				(!actor.CanManageChannel && strings.TrimSpace(job.CreatedByID) != strings.TrimSpace(actor.RequesterID)) {
+				return mcp.NewToolResultError("monitor deletion requires its creator or a channel manager"), nil
+			}
 			action := heartbeat.MonitorPendingAction{
-				Action:    "delete",
-				JobID:     strings.TrimSpace(jobID),
-				ChannelID: ownerChannelID,
+				Action:           "delete",
+				JobID:            strings.TrimSpace(jobID),
+				ChannelID:        ownerChannelID,
+				ActorID:          actor.RequesterID,
+				ActorName:        actor.RequesterName,
+				Source:           "bot_tools_mcp",
+				CanManageChannel: actor.CanManageChannel,
+				AllowCreator:     true,
 			}
 			if err := validateMonitorPendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writeMonitorPending(dataDir(), action); err != nil {
+			if err := queueAuditedMonitorPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Monitor %q scheduled for deletion. It will be removed within 60 seconds.", strings.TrimSpace(jobID))), nil
@@ -914,25 +951,31 @@ func NewServerWithOptions(opts ServerOptions) *server.MCPServer {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			contextTargetID := deliveryChannelID(channelID)
 			job, err := readCronJob(dataDir(), strings.TrimSpace(jobID))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := authorizeScheduledJobMutation(job, ownerChannelID, contextTargetID, actor); err != nil {
+			if err := authorizeScheduledJobMutation(job, ownerChannelID, deliveryChannelID(channelID), actor); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
+			}
+			contextTargetID := ownerChannelID
+			if job.OneShot {
+				contextTargetID = strings.TrimSpace(job.TargetChannelID)
 			}
 			action := pendingAction{
 				Action:           "delete",
 				JobID:            strings.TrimSpace(jobID),
 				ContextChannelID: contextTargetID,
 				ActorID:          actor.RequesterID,
+				ActorName:        actor.RequesterName,
+				Source:           "bot_tools_mcp",
 				CanManageChannel: actor.CanManageChannel,
+				AllowCreator:     true,
 			}
 			if err := validatePendingAction(action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := writePending(dataDir(), action); err != nil {
+			if err := queueAuditedPending(dataDir(), action); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText(fmt.Sprintf("Cron job %q scheduled for deletion. It will be removed within 60 seconds.", strings.TrimSpace(jobID))), nil
@@ -1057,7 +1100,7 @@ func writeTool(name, description string, destructive bool) mcp.Tool {
 		cronTZ := cronpolicy.TimezoneName(os.Getenv("CRON_TIMEZONE"))
 		for _, opt := range []mcp.ToolOption{
 			mcp.WithString("job_id", mcp.Required(), mcp.Description("Existing one-time reminder ID returned by bot_list_cron")),
-			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Current Discord channel or thread ID; the reminder must be delivered to this exact target")),
+			mcp.WithString("channel_id", mcp.Required(), mcp.Description("Current Discord channel or thread ID from the authenticated request context")),
 			mcp.WithString("name", mcp.Description("Optional non-empty replacement name. Omit to keep the current name.")),
 			mcp.WithString("time", mcp.Description(cronpolicy.ReminderTimeFieldDescription(cronTZ)+" Omit to keep the current reminder time.")),
 			mcp.WithString("content", mcp.Description("Optional non-empty replacement reminder content. Omit to keep the current content.")),
@@ -1686,19 +1729,20 @@ func compactHistorySnippet(s string, maxRunes int) string {
 }
 
 type targetState struct {
-	GuildID               string               `json:"guild_id"`
-	TargetChannelID       string               `json:"target_channel_id"`
-	DisableEgress         bool                 `json:"disable_egress"`
-	RemoteA2A             bool                 `json:"remote_a2a"`
-	AllowMemoryWrite      bool                 `json:"allow_memory_write"`
-	DelegationDepth       int                  `json:"delegation_depth"`
-	RequesterID           string               `json:"requester_id"`
-	RequesterName         string               `json:"requester_name"`
-	Source                string               `json:"source"`
-	CanManageChannel      bool                 `json:"can_manage_channel"`
-	CanManageGuild        bool                 `json:"can_manage_guild"`
-	AllowedMentionUserIDs []string             `json:"allowed_mention_user_ids"`
-	MentionRefs           []discordmention.Ref `json:"mention_refs,omitempty"`
+	GuildID                  string               `json:"guild_id"`
+	TargetChannelID          string               `json:"target_channel_id"`
+	DisableEgress            bool                 `json:"disable_egress"`
+	RemoteA2A                bool                 `json:"remote_a2a"`
+	AllowMemoryWrite         bool                 `json:"allow_memory_write"`
+	DelegationDepth          int                  `json:"delegation_depth"`
+	RequesterID              string               `json:"requester_id"`
+	RequesterName            string               `json:"requester_name"`
+	Source                   string               `json:"source"`
+	CanManageChannel         bool                 `json:"can_manage_channel"`
+	CanManageGuild           bool                 `json:"can_manage_guild"`
+	VisibleScheduleTargetIDs []string             `json:"visible_schedule_target_ids"`
+	AllowedMentionUserIDs    []string             `json:"allowed_mention_user_ids"`
+	MentionRefs              []discordmention.Ref `json:"mention_refs,omitempty"`
 }
 
 func dataDir() string {
@@ -1974,28 +2018,23 @@ func authenticatedScheduleActorFor(action string) (targetState, error) {
 	return authenticatedReminderActorFor(action)
 }
 
-func authorizeScheduledJobMutation(job *heartbeat.CronJob, ownerChannelID, targetChannelID string, actor targetState) error {
+func authorizeScheduledJobMutation(job *heartbeat.CronJob, ownerChannelID, _ string, actor targetState) error {
 	if job == nil {
 		return heartbeat.ErrCronMutationNotFound
 	}
 	if strings.TrimSpace(job.OwnerChannelID) != strings.TrimSpace(ownerChannelID) {
 		return heartbeat.ErrCronMutationWrongTarget
 	}
-	targetChannelID = strings.TrimSpace(targetChannelID)
-	if job.OneShot && targetChannelID != strings.TrimSpace(ownerChannelID) &&
-		targetChannelID != strings.TrimSpace(job.TargetChannelID) {
+	visibleTargetID := strings.TrimSpace(job.OwnerChannelID)
+	if job.OneShot {
+		visibleTargetID = strings.TrimSpace(job.TargetChannelID)
+	}
+	if !scheduleTargetVisible(actor, visibleTargetID) {
 		return heartbeat.ErrCronMutationWrongTarget
 	}
 	actorID := strings.TrimSpace(actor.RequesterID)
-	if actorID == "" {
-		return heartbeat.ErrCronMutationForbidden
-	}
-	if job.OneShot {
-		creatorID := strings.TrimSpace(job.CreatedByID)
-		if !actor.CanManageChannel && (creatorID == "" || creatorID != actorID) {
-			return heartbeat.ErrCronMutationForbidden
-		}
-	} else if !actor.CanManageChannel {
+	creatorID := strings.TrimSpace(job.CreatedByID)
+	if actorID == "" || (!actor.CanManageChannel && (creatorID == "" || creatorID != actorID)) {
 		return heartbeat.ErrCronMutationForbidden
 	}
 	return nil
@@ -2023,27 +2062,37 @@ func authenticatedReminderActorFor(action string) (targetState, error) {
 	return state, nil
 }
 
-func authorizeReminderUpdate(job *heartbeat.CronJob, targetChannelID string, actor targetState) error {
+func authorizeReminderUpdate(job *heartbeat.CronJob, actor targetState) error {
 	if job == nil {
 		return heartbeat.ErrReminderNotFound
 	}
 	if !job.OneShot {
 		return heartbeat.ErrReminderNotOneShot
 	}
-	targetChannelID = strings.TrimSpace(targetChannelID)
-	if strings.TrimSpace(job.TargetChannelID) != targetChannelID &&
-		strings.TrimSpace(job.OwnerChannelID) != targetChannelID {
+	if !scheduleTargetVisible(actor, strings.TrimSpace(job.TargetChannelID)) {
 		return heartbeat.ErrReminderWrongTarget
 	}
-	actorID := strings.TrimSpace(actor.RequesterID)
-	if actorID == "" {
+	if strings.TrimSpace(actor.RequesterID) == "" {
 		return heartbeat.ErrReminderUnauthenticated
 	}
-	creatorID := strings.TrimSpace(job.CreatedByID)
-	if !actor.CanManageChannel && (creatorID == "" || creatorID != actorID) {
-		return heartbeat.ErrReminderForbidden
-	}
 	return nil
+}
+
+func scheduleTargetVisible(actor targetState, targetID string) bool {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return false
+	}
+	for _, visibleID := range actor.VisibleScheduleTargetIDs {
+		if strings.TrimSpace(visibleID) == targetID {
+			return true
+		}
+	}
+	if len(actor.VisibleScheduleTargetIDs) > 0 {
+		return false
+	}
+	return targetID == strings.TrimSpace(actor.TargetChannelID) ||
+		targetID == strings.TrimSpace(os.Getenv("BOT_TOOLS_CHANNEL_ID"))
 }
 
 func authenticatedMonitorActor() (targetState, error) {
@@ -2061,9 +2110,6 @@ func authenticatedMonitorActorFor(toolLabel string) (targetState, error) {
 	}
 	if state.RemoteA2A {
 		return targetState{}, fmt.Errorf("%s require a local Discord request context", toolLabel)
-	}
-	if !state.CanManageChannel {
-		return targetState{}, fmt.Errorf("%s require Discord channel management permission for the current target", toolLabel)
 	}
 	if strings.TrimSpace(os.Getenv("BOT_TOOLS_CHANNEL_ID")) == "" {
 		return targetState{}, fmt.Errorf("%s require a bound Discord channel", toolLabel)
@@ -2444,14 +2490,264 @@ type pendingJob struct {
 }
 
 type pendingAction struct {
-	Action           string                    `json:"action"` // "create", "create_reminder", "update", "update_reminder", or "delete"
-	Job              *pendingJob               `json:"job,omitempty"`
-	JobID            string                    `json:"job_id,omitempty"`
-	ContextChannelID string                    `json:"channel_id,omitempty"`
-	Update           *heartbeat.CronUpdate     `json:"update,omitempty"`
-	ReminderUpdate   *heartbeat.ReminderUpdate `json:"reminder_update,omitempty"`
-	ActorID          string                    `json:"actor_id,omitempty"`
-	CanManageChannel bool                      `json:"can_manage_channel,omitempty"`
+	Action                 string                    `json:"action"` // "create", "create_reminder", "update", "update_reminder", or "delete"
+	ActionID               string                    `json:"action_id,omitempty"`
+	GuildID                string                    `json:"guild_id,omitempty"`
+	Job                    *pendingJob               `json:"job,omitempty"`
+	JobID                  string                    `json:"job_id,omitempty"`
+	ContextChannelID       string                    `json:"channel_id,omitempty"`
+	Update                 *heartbeat.CronUpdate     `json:"update,omitempty"`
+	ReminderUpdate         *heartbeat.ReminderUpdate `json:"reminder_update,omitempty"`
+	ActorID                string                    `json:"actor_id,omitempty"`
+	ActorName              string                    `json:"actor_name,omitempty"`
+	Source                 string                    `json:"source,omitempty"`
+	CanManageChannel       bool                      `json:"can_manage_channel,omitempty"`
+	AllowChannelMember     bool                      `json:"allow_channel_member,omitempty"`
+	AllowCreator           bool                      `json:"allow_creator,omitempty"`
+	TransferAccountability bool                      `json:"transfer_accountability,omitempty"`
+}
+
+func queueAuditedPending(root string, action pendingAction) error {
+	if !botToolsAuditEnabled() {
+		return fmt.Errorf("audit logging must be enabled before bot-tools can change schedules")
+	}
+	if strings.TrimSpace(action.ActionID) == "" {
+		action.ActionID = uuid.NewString()
+	}
+	if strings.TrimSpace(action.Source) == "" {
+		action.Source = "bot_tools_mcp"
+	}
+	if state, ok := currentTargetState(); ok && strings.TrimSpace(action.GuildID) == "" {
+		action.GuildID = strings.TrimSpace(state.GuildID)
+	}
+	if err := validatePendingAction(action); err != nil {
+		return err
+	}
+	event := queuedCronAuditEvent(action, "queued", nil)
+	if err := recordScheduleAudit(event); err != nil {
+		return fmt.Errorf("record schedule audit event: %w", err)
+	}
+	if err := writePending(root, action); err != nil {
+		_ = recordScheduleAudit(queuedCronAuditEvent(action, "rejected", err))
+		return err
+	}
+	return nil
+}
+
+func queuedCronAuditEvent(action pendingAction, status string, actionErr error) heartbeat.ScheduleMutationAuditEvent {
+	event := heartbeat.ScheduleMutationAuditEvent{
+		ActionID:        action.ActionID,
+		Resource:        "cron",
+		Action:          action.Action,
+		Status:          status,
+		GuildID:         firstNonEmpty(action.GuildID, strings.TrimSpace(os.Getenv("BOT_TOOLS_GUILD_ID"))),
+		OwnerChannelID:  strings.TrimSpace(action.ContextChannelID),
+		TargetChannelID: strings.TrimSpace(action.ContextChannelID),
+		JobID:           strings.TrimSpace(action.JobID),
+		ActorID:         strings.TrimSpace(action.ActorID),
+		ActorName:       strings.TrimSpace(action.ActorName),
+		Source:          strings.TrimSpace(action.Source),
+	}
+	if action.Job != nil {
+		event.GuildID = strings.TrimSpace(action.Job.GuildID)
+		event.OwnerChannelID = strings.TrimSpace(action.Job.OwnerChannelID)
+		event.TargetChannelID = strings.TrimSpace(action.Job.TargetChannelID)
+		if action.Job.OneShot || action.Action == "create_reminder" {
+			event.Resource = "reminder"
+		}
+	}
+	switch action.Action {
+	case "create":
+		event.ChangedFields = []string{"name", "schedule", "prompt", "enabled"}
+	case "create_reminder":
+		event.Resource = "reminder"
+		event.ChangedFields = []string{"name", "time", "content", "mention_user_id", "enabled"}
+	case "update":
+		if action.Update != nil {
+			event.ChangedFields = cronUpdateFieldNames(*action.Update)
+		}
+	case "update_reminder":
+		event.Resource = "reminder"
+		if action.ReminderUpdate != nil {
+			event.ChangedFields = reminderUpdateFieldNames(*action.ReminderUpdate)
+		}
+	case "delete":
+		event.ChangedFields = []string{"deleted"}
+	}
+	if botToolsAuditRecordContent() {
+		event.Content = redactedScheduleContent(action)
+	}
+	if actionErr != nil {
+		event.Error = actionErr.Error()
+	}
+	return event
+}
+
+func queueAuditedMonitorPending(root string, action heartbeat.MonitorPendingAction) error {
+	if !botToolsAuditEnabled() {
+		return fmt.Errorf("audit logging must be enabled before bot-tools can change monitors")
+	}
+	if strings.TrimSpace(action.ActionID) == "" {
+		action.ActionID = uuid.NewString()
+	}
+	if strings.TrimSpace(action.Source) == "" {
+		action.Source = "bot_tools_mcp"
+	}
+	if state, ok := currentTargetState(); ok && strings.TrimSpace(action.GuildID) == "" {
+		action.GuildID = strings.TrimSpace(state.GuildID)
+	}
+	if err := validateMonitorPendingAction(action); err != nil {
+		return err
+	}
+	event := queuedMonitorAuditEvent(action, "queued", nil)
+	if err := recordScheduleAudit(event); err != nil {
+		return fmt.Errorf("record monitor audit event: %w", err)
+	}
+	if err := writeMonitorPending(root, action); err != nil {
+		_ = recordScheduleAudit(queuedMonitorAuditEvent(action, "rejected", err))
+		return err
+	}
+	return nil
+}
+
+func queuedMonitorAuditEvent(action heartbeat.MonitorPendingAction, status string, actionErr error) heartbeat.ScheduleMutationAuditEvent {
+	event := heartbeat.ScheduleMutationAuditEvent{
+		ActionID:        action.ActionID,
+		Resource:        "monitor",
+		Action:          action.Action,
+		Status:          status,
+		GuildID:         firstNonEmpty(action.GuildID, strings.TrimSpace(os.Getenv("BOT_TOOLS_GUILD_ID"))),
+		OwnerChannelID:  strings.TrimSpace(action.ChannelID),
+		TargetChannelID: strings.TrimSpace(action.ChannelID),
+		JobID:           strings.TrimSpace(action.JobID),
+		ActorID:         strings.TrimSpace(action.ActorID),
+		ActorName:       strings.TrimSpace(action.ActorName),
+		Source:          strings.TrimSpace(action.Source),
+	}
+	if action.Job != nil {
+		event.GuildID = strings.TrimSpace(action.Job.GuildID)
+		event.OwnerChannelID = strings.TrimSpace(action.Job.ChannelID)
+		event.TargetChannelID = strings.TrimSpace(action.Job.ChannelID)
+	}
+	switch action.Action {
+	case "create":
+		event.ChangedFields = []string{"name", "schedule", "check_prompt", "notify_when", "enabled"}
+	case "update":
+		if action.Update != nil {
+			event.ChangedFields = monitorUpdateFieldNames(*action.Update)
+		}
+	case "delete":
+		event.ChangedFields = []string{"deleted"}
+	}
+	if botToolsAuditRecordContent() {
+		raw, _ := json.Marshal(action)
+		event.Content = secrets.RedactEnv(string(raw))
+	}
+	if actionErr != nil {
+		event.Error = actionErr.Error()
+	}
+	return event
+}
+
+func recordScheduleAudit(event heartbeat.ScheduleMutationAuditEvent) error {
+	store, err := audit.Open(audit.Config{
+		DataDir:       dataDir(),
+		DBPath:        botToolsAuditDBPath(),
+		RecordContent: botToolsAuditRecordContent(),
+	})
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return store.RecordBotEvent(ctx, scheduleMutationAuditBotEvent(event))
+}
+
+func scheduleMutationAuditBotEvent(event heartbeat.ScheduleMutationAuditEvent) audit.BotEvent {
+	return audit.BotEvent{
+		Type:            "bot_schedule_change_" + strings.TrimSpace(event.Status),
+		GuildID:         event.GuildID,
+		ChannelID:       event.OwnerChannelID,
+		TargetID:        event.TargetChannelID,
+		ParentChannelID: event.OwnerChannelID,
+		JobID:           event.JobID,
+		UserID:          event.ActorID,
+		Username:        event.ActorName,
+		Command:         event.Action,
+		Source:          event.Source,
+		Status:          event.Status,
+		Content:         event.Content,
+		Error:           event.Error,
+		Metadata: map[string]any{
+			"action_id":      event.ActionID,
+			"resource":       event.Resource,
+			"action":         event.Action,
+			"changed_fields": event.ChangedFields,
+		},
+	}
+}
+
+func redactedScheduleContent(action pendingAction) string {
+	raw, _ := json.Marshal(action)
+	return secrets.RedactEnv(string(raw))
+}
+
+func cronUpdateFieldNames(update heartbeat.CronUpdate) []string {
+	var fields []string
+	if update.Name != nil {
+		fields = append(fields, "name")
+	}
+	if update.Schedule != nil {
+		fields = append(fields, "schedule")
+	}
+	if update.Prompt != nil {
+		fields = append(fields, "prompt")
+	}
+	if update.Enabled != nil {
+		fields = append(fields, "enabled")
+	}
+	return fields
+}
+
+func reminderUpdateFieldNames(update heartbeat.ReminderUpdate) []string {
+	var fields []string
+	if update.Name != nil {
+		fields = append(fields, "name")
+	}
+	if update.ScheduleHuman != nil || update.NextRun != nil {
+		fields = append(fields, "time")
+	}
+	if update.Prompt != nil {
+		fields = append(fields, "content")
+	}
+	if update.Enabled != nil {
+		fields = append(fields, "enabled")
+	}
+	if update.MentionID != nil {
+		fields = append(fields, "mention_user_id")
+	}
+	return fields
+}
+
+func monitorUpdateFieldNames(update heartbeat.MonitorUpdate) []string {
+	var fields []string
+	if update.Name != nil {
+		fields = append(fields, "name")
+	}
+	if update.Schedule != nil {
+		fields = append(fields, "schedule")
+	}
+	if update.CheckPrompt != nil {
+		fields = append(fields, "check_prompt")
+	}
+	if update.NotifyWhen != nil {
+		fields = append(fields, "notify_when")
+	}
+	if update.Enabled != nil {
+		fields = append(fields, "enabled")
+	}
+	return fields
 }
 
 func writePending(root string, action pendingAction) error {
@@ -2494,6 +2790,28 @@ func writePendingFile(root string, action pendingAction) error {
 		return err
 	}
 	return nil
+}
+
+func readMonitorJob(root, jobID string) (*heartbeat.MonitorJob, error) {
+	data, err := os.ReadFile(filepath.Join(root, "monitor", "monitor.json"))
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("monitor not found")
+	}
+	if err != nil {
+		log.Printf("[bot-tools] read monitor jobs failed: %v", err)
+		return nil, fmt.Errorf("monitor jobs could not be read; check bot logs")
+	}
+	var jobs map[string]*heartbeat.MonitorJob
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		log.Printf("[bot-tools] parse monitor jobs failed: %v", err)
+		return nil, fmt.Errorf("monitor jobs could not be read; check bot logs")
+	}
+	job := jobs[strings.TrimSpace(jobID)]
+	if job == nil {
+		return nil, fmt.Errorf("monitor not found")
+	}
+	copy := *job
+	return &copy, nil
 }
 
 func writeMonitorPending(root string, action heartbeat.MonitorPendingAction) error {
@@ -2568,12 +2886,13 @@ func validateMonitorPendingAction(action heartbeat.MonitorPendingAction) error {
 			action.Job.ScheduleHuman = scheduleHuman
 		}
 	case "delete":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" {
-			return fmt.Errorf("delete monitor action requires job_id and channel_id")
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" || strings.TrimSpace(action.ActorID) == "" {
+			return fmt.Errorf("delete monitor action requires job_id, channel_id, and authenticated actor_id")
 		}
 	case "update":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" {
-			return fmt.Errorf("update monitor action requires job_id and channel_id")
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ChannelID) == "" || strings.TrimSpace(action.ActorID) == "" ||
+			(!action.CanManageChannel && !action.AllowChannelMember) {
+			return fmt.Errorf("update monitor action requires job_id, channel_id, and an authenticated channel member")
 		}
 		if action.Update == nil {
 			return fmt.Errorf("update monitor action requires at least one update field")
@@ -2644,8 +2963,9 @@ func validatePendingAction(action pendingAction) error {
 			return fmt.Errorf("delete action requires job_id, channel_id, and authenticated actor_id")
 		}
 	case "update":
-		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" || strings.TrimSpace(action.ActorID) == "" || !action.CanManageChannel {
-			return fmt.Errorf("update action requires job_id, channel_id, and an authenticated channel manager")
+		if strings.TrimSpace(action.JobID) == "" || strings.TrimSpace(action.ContextChannelID) == "" || strings.TrimSpace(action.ActorID) == "" ||
+			(!action.CanManageChannel && !action.AllowChannelMember) {
+			return fmt.Errorf("update action requires job_id, channel_id, and an authenticated channel member")
 		}
 		if action.Update == nil {
 			return fmt.Errorf("update action requires at least one update field")
@@ -2756,7 +3076,7 @@ type cronJobEntry struct {
 	TargetName      string `json:"target_name,omitempty"`
 }
 
-func listCronJobs(root, ownerChannelID, targetChannelID, actorID string, canManage bool) ([]cronJobEntry, error) {
+func listCronJobs(root, ownerChannelID string, visibleTargetIDs []string) ([]cronJobEntry, error) {
 	path := filepath.Join(root, "cron", "cron.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -2776,18 +3096,26 @@ func listCronJobs(root, ownerChannelID, targetChannelID, actorID string, canMana
 		return nil, fmt.Errorf("scheduled job metadata could not be read; check bot logs")
 	}
 	ownerChannelID = strings.TrimSpace(ownerChannelID)
-	targetChannelID = strings.TrimSpace(targetChannelID)
-	actorID = strings.TrimSpace(actorID)
+	visibleTargets := make(map[string]struct{}, len(visibleTargetIDs))
+	for _, targetID := range visibleTargetIDs {
+		if targetID = strings.TrimSpace(targetID); targetID != "" {
+			visibleTargets[targetID] = struct{}{}
+		}
+	}
+	if len(visibleTargets) == 0 {
+		visibleTargets[ownerChannelID] = struct{}{}
+	}
 	var out []cronJobEntry
 	for _, j := range jobs {
 		normalizeStoredCronJob(j, metadata)
 		if j == nil || j.OwnerChannelID != ownerChannelID {
 			continue
 		}
-		if ownerChannelID != targetChannelID && j.OneShot && j.TargetChannelID != targetChannelID {
-			continue
+		visibleTargetID := j.OwnerChannelID
+		if j.OneShot {
+			visibleTargetID = j.TargetChannelID
 		}
-		if !canManage && (!j.OneShot || actorID == "" || strings.TrimSpace(j.CreatedByID) != actorID) {
+		if _, visible := visibleTargets[strings.TrimSpace(visibleTargetID)]; !visible {
 			continue
 		}
 		targetMeta := metadata[j.TargetChannelID]

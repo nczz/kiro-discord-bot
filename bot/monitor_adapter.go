@@ -48,6 +48,13 @@ func (a *monitorAdapter) UsageLimitRejection(guildID, userID string) (string, bo
 	return a.bot.manager.UsageLimitRejection(guildID, userID)
 }
 
+func (a *monitorAdapter) RecordScheduleMutationAudit(evt heartbeat.ScheduleMutationAuditEvent) error {
+	if a == nil || a.bot == nil {
+		return fmt.Errorf("monitor audit adapter is unavailable")
+	}
+	return a.bot.recordScheduleMutationAudit(evt)
+}
+
 func (a *monitorAdapter) EvaluateMonitor(ctx context.Context, agent *acp.Agent, job *heartbeat.MonitorJob, prompt string) (heartbeat.MonitorResult, error) {
 	if agent == nil {
 		return heartbeat.MonitorResult{}, fmt.Errorf("monitor agent is unavailable")
@@ -159,8 +166,8 @@ func (a *monitorAdapter) RecordMonitorUsage(agent *acp.Agent, job *heartbeat.Mon
 		GuildID:       job.GuildID,
 		ChannelID:     job.ChannelID,
 		ThreadID:      threadID,
-		UserID:        job.CreatedByID,
-		Username:      job.CreatedBy,
+		UserID:        job.AccountableUserID(),
+		Username:      job.AccountableUsername(),
 		MessageID:     job.ID,
 		Model:         model,
 		Engine:        agent.Dialect().String(),
@@ -170,7 +177,7 @@ func (a *monitorAdapter) RecordMonitorUsage(agent *acp.Agent, job *heartbeat.Mon
 		DurationMs:    metrics.TurnDurationMs,
 		ContextUsage:  metrics.ContextUsage,
 	}); err != nil {
-		log.Printf("[usage] append monitor failed | job=%s user=%s err=%v", job.ID, job.CreatedByID, err)
+		log.Printf("[usage] append monitor failed | job=%s user=%s err=%v", job.ID, job.AccountableUserID(), err)
 	}
 }
 
@@ -211,8 +218,8 @@ func (a *monitorAdapter) RecordMonitorResult(agent *acp.Agent, job *heartbeat.Mo
 		ThreadID:        threadID,
 		ParentChannelID: job.ChannelID,
 		JobID:           job.ID,
-		UserID:          job.CreatedByID,
-		Username:        job.CreatedBy,
+		UserID:          job.AccountableUserID(),
+		Username:        job.AccountableUsername(),
 		Source:          "monitor",
 		Status:          status,
 		Content:         result.VisibleMessage,
@@ -241,8 +248,8 @@ func (a *monitorAdapter) recordMonitorToolAuditEvent(agent *acp.Agent, job *hear
 		ThreadID:        threadID,
 		ParentChannelID: job.ChannelID,
 		JobID:           job.ID,
-		UserID:          job.CreatedByID,
-		Username:        job.CreatedBy,
+		UserID:          job.AccountableUserID(),
+		Username:        job.AccountableUsername(),
 		Source:          "monitor",
 		Status:          evt.Status,
 		Command:         evt.Title,

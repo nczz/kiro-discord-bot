@@ -1276,6 +1276,126 @@ func TestCronTaskJobMutationAuthorizationScopes(t *testing.T) {
 	}
 }
 
+func TestCronTaskMCPSharedUpdateTransfersAccountabilityWithoutChangingCreator(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "old", Enabled: true, CreatedByID: "creator-1",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+	prompt := "new"
+	updated, err := task.UpdateCronJob(CronJobUpdateRequest{
+		JobMutationRequest: JobMutationRequest{
+			JobID: job.ID, ContextOwnerChannelID: "channel-1", ContextTargetID: "channel-1",
+			ActorID: "member-2", AllowChannelMember: true, TransferAccountability: true,
+		},
+		Update: CronUpdate{Prompt: &prompt},
+	})
+	if err != nil {
+		t.Fatalf("shared cron update: %v", err)
+	}
+	if updated.CreatedByID != "creator-1" || updated.AccountableByID != "member-2" ||
+		updated.LastModifiedByID != "member-2" || updated.LastModifiedAt == "" {
+		t.Fatalf("shared update provenance/accountability = %+v", updated)
+	}
+
+	reminder := &CronJob{
+		ID: "reminder-1", Name: "Reminder", OwnerChannelID: "channel-1", TargetChannelID: "thread-1",
+		Prompt: "old", Enabled: true, OneShot: true, CreatedByID: "creator-1",
+		NextRun: time.Now().Add(time.Hour).Format(time.RFC3339),
+	}
+	if err := store.Add(reminder); err != nil {
+		t.Fatal(err)
+	}
+	content := "new reminder"
+	updatedReminder, err := task.UpdateReminder(ReminderUpdateRequest{
+		JobID: reminder.ID, ContextChannelID: "thread-1", ActorID: "member-3",
+		AllowChannelMember: true, TransferAccountability: true,
+		Update: ReminderUpdate{Prompt: &content},
+	})
+	if err != nil {
+		t.Fatalf("shared reminder update: %v", err)
+	}
+	if updatedReminder.CreatedByID != "creator-1" || updatedReminder.AccountableByID != "member-3" ||
+		updatedReminder.LastModifiedByID != "member-3" {
+		t.Fatalf("shared reminder provenance/accountability = %+v", updatedReminder)
+	}
+}
+
+func TestCronTaskDeleteStillRequiresCreatorOrManagerWhenMCPSharedUpdatesEnabled(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "run", Enabled: true, CreatedByID: "creator-1",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+	base := JobMutationRequest{
+		JobID: job.ID, ContextOwnerChannelID: "channel-1", ContextTargetID: "channel-1",
+		ActorID: "member-2", AllowCreator: true,
+	}
+	if _, err := task.DeleteJob(base); !errors.Is(err, ErrCronMutationForbidden) {
+		t.Fatalf("non-creator delete error = %v, want forbidden", err)
+	}
+	base.ActorID = "creator-1"
+	if _, err := task.DeleteJob(base); err != nil {
+		t.Fatalf("creator delete: %v", err)
+	}
+}
+
+func TestCronStorePendingAuditReportsAppliedActorAndChangedFields(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewCronStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &CronJob{
+		ID: "cron-1", Name: "Daily", OwnerChannelID: "channel-1", TargetChannelID: "channel-1",
+		Schedule: "0 9 * * *", Prompt: "old", Enabled: true, CreatedByID: "creator-1",
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	pendingDir := filepath.Join(dir, "cron", "pending")
+	if err := os.MkdirAll(pendingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "new"
+	writePendingAction(t, filepath.Join(pendingDir, "update.json"), PendingAction{
+		Action: "update", ActionID: "action-1", GuildID: "guild-1", JobID: job.ID,
+		ContextChannelID: "channel-1", ActorID: "member-2", ActorName: "alice", Source: "bot_tools_mcp",
+		AllowChannelMember: true, TransferAccountability: true, Update: &CronUpdate{Prompt: &prompt},
+	})
+	task := NewCronTask(store, &fakeCronDeps{}, dir, "UTC", "guild-1", 5)
+	var events []ScheduleMutationAuditEvent
+	store.IngestPending(&PendingMutationHandlers{
+		UpdateCron: func(req JobMutationRequest, update CronUpdate) (*CronJob, error) {
+			return task.UpdateCronJob(CronJobUpdateRequest{JobMutationRequest: req, Update: update})
+		},
+		Audit: func(event ScheduleMutationAuditEvent) error {
+			events = append(events, event)
+			return nil
+		},
+	})
+	if len(events) != 1 || events[0].Status != "applied" || events[0].ActionID != "action-1" ||
+		events[0].ActorID != "member-2" || len(events[0].ChangedFields) != 1 || events[0].ChangedFields[0] != "prompt" {
+		t.Fatalf("applied audit events = %+v", events)
+	}
+}
+
 func TestCronTaskPendingMutationsReauthorizeActor(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewCronStore(dir)

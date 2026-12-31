@@ -62,7 +62,7 @@ These tools are available but not enabled by default:
 | `bot_skills_server_disable` / `bot_skills_server_remove` / `bot_skills_server_restore` / `bot_skills_server_rollback` | Write/admin | Manage server-wide skills; default-off and server-management scoped. |
 
 
-Monitor tools are additionally manager-gated: `bot_list_monitor`, `bot_create_monitor`, `bot_update_monitor`, and `bot_delete_monitor` require an authenticated Discord requester with Manage Channels permission for the target channel, even when channel policy enables the tool.
+Schedule tool exposure is the authorization grant for normal channel use. When channel policy exposes the corresponding `bot_list_*`, `bot_create_*`, or `bot_update_*` tool, any authenticated local Discord member speaking through that channel's agent may list, create, or update the channel's cron jobs, reminders, and monitors. Destructive delete tools remain default-off; when exposed, deletion still requires the immutable creator or a channel manager.
 
 `/audit <prompt>` temporarily grants only `bot_query_audit` to the private audit investigation agent. That agent cannot use normal Discord egress tools.
 
@@ -70,7 +70,9 @@ Monitor tools are additionally manager-gated: `bot_list_monitor`, `bot_create_mo
 
 `bot-tools` sessions are bound to the current channel or thread target. Calls that try to operate on a different channel fail with a channel-scope error.
 
-Recurring cron administration is normalized to the parent owner channel. One-time reminders persist both that owner and the exact current delivery target. `bot_list_cron` follows the same aggregate rules as `/cron-list`: a parent target includes reminders delivered to child threads, while a thread target includes parent recurring jobs plus reminders for that exact thread. Channel managers see the complete scoped inventory; ordinary requesters see only their own reminders. List and mutation tools require authenticated local Discord context. Recurring mutations are manager-only, while reminder creators may update or delete their own reminder from the parent aggregate or exact delivery thread.
+Recurring cron administration is normalized to the parent owner channel. One-time reminders persist both that owner and the exact delivery target. MCP schedule listing is owner-scoped and shared across creators, but includes a reminder only when the requester can view its delivery channel or thread; private-thread reminders therefore require private-thread membership or Discord thread-management permission. List/create/update calls require authenticated local Discord context and reject remote A2A or background scheduled-agent contexts. A shared update preserves the immutable creator and makes the last member who changes execution behavior accountable for subsequent usage. Delete remains creator-or-channel-manager only.
+
+This MCP contract does not relax Discord slash commands, buttons, or WebShare controls. Those surfaces keep their existing creator/manager rules and thread-local presentation. Every accepted MCP schedule mutation must first persist a `bot_schedule_change_queued` audit event with its authenticated actor and action ID; scheduler application records `bot_schedule_change_applied` or `bot_schedule_change_rejected`. If audit persistence is unavailable, the MCP mutation is not queued.
 
 Persistent memory is parent-channel scoped. `bot_memory_add` is default-enabled only for explicit "remember this" requests, rejects secret-like text, writes through the pending bot-side queue, and records an audit event before the main bot applies it. `bot_memory_remove` and `bot_memory_clear` are not default-enabled.
 

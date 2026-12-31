@@ -26,25 +26,50 @@ const (
 
 // MonitorJob defines a background monitor that only notifies Discord when its condition matches.
 type MonitorJob struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ChannelID     string `json:"channel_id"`
-	GuildID       string `json:"guild_id"`
-	Schedule      string `json:"schedule"`
-	ScheduleHuman string `json:"schedule_human"`
-	CheckPrompt   string `json:"check_prompt"`
-	NotifyWhen    string `json:"notify_when"`
-	Model         string `json:"model,omitempty"`
-	Enabled       bool   `json:"enabled"`
-	CreatedBy     string `json:"created_by"`
-	CreatedByID   string `json:"created_by_id,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	LastCheckAt   string `json:"last_check_at,omitempty"`
-	LastNotifyAt  string `json:"last_notify_at,omitempty"`
-	NextRun       string `json:"next_run,omitempty"`
-	ThreadID      string `json:"thread_id,omitempty"`
-	HistoryLimit  int    `json:"history_limit"`
-	RunOnce       bool   `json:"run_once,omitempty"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	ChannelID        string `json:"channel_id"`
+	GuildID          string `json:"guild_id"`
+	Schedule         string `json:"schedule"`
+	ScheduleHuman    string `json:"schedule_human"`
+	CheckPrompt      string `json:"check_prompt"`
+	NotifyWhen       string `json:"notify_when"`
+	Model            string `json:"model,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	CreatedBy        string `json:"created_by"`
+	CreatedByID      string `json:"created_by_id,omitempty"`
+	AccountableBy    string `json:"accountable_by,omitempty"`
+	AccountableByID  string `json:"accountable_by_id,omitempty"`
+	LastModifiedBy   string `json:"last_modified_by,omitempty"`
+	LastModifiedByID string `json:"last_modified_by_id,omitempty"`
+	LastModifiedAt   string `json:"last_modified_at,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	LastCheckAt      string `json:"last_check_at,omitempty"`
+	LastNotifyAt     string `json:"last_notify_at,omitempty"`
+	NextRun          string `json:"next_run,omitempty"`
+	ThreadID         string `json:"thread_id,omitempty"`
+	HistoryLimit     int    `json:"history_limit"`
+	RunOnce          bool   `json:"run_once,omitempty"`
+}
+
+func (j *MonitorJob) AccountableUserID() string {
+	if j == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(j.AccountableByID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(j.CreatedByID)
+}
+
+func (j *MonitorJob) AccountableUsername() string {
+	if j == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(j.AccountableBy); name != "" {
+		return name
+	}
+	return strings.TrimSpace(j.CreatedBy)
 }
 
 // MonitorHistory is one background monitor execution record.
@@ -433,11 +458,20 @@ func (j *MonitorJob) normalize() {
 
 // MonitorPendingAction represents a monitor action written by MCP bot-tools.
 type MonitorPendingAction struct {
-	Action    string         `json:"action"`
-	Job       *MonitorJob    `json:"job,omitempty"`
-	JobID     string         `json:"job_id,omitempty"`
-	ChannelID string         `json:"channel_id,omitempty"`
-	Update    *MonitorUpdate `json:"update,omitempty"`
+	Action                 string         `json:"action"`
+	ActionID               string         `json:"action_id,omitempty"`
+	GuildID                string         `json:"guild_id,omitempty"`
+	Job                    *MonitorJob    `json:"job,omitempty"`
+	JobID                  string         `json:"job_id,omitempty"`
+	ChannelID              string         `json:"channel_id,omitempty"`
+	Update                 *MonitorUpdate `json:"update,omitempty"`
+	ActorID                string         `json:"actor_id,omitempty"`
+	ActorName              string         `json:"actor_name,omitempty"`
+	Source                 string         `json:"source,omitempty"`
+	CanManageChannel       bool           `json:"can_manage_channel,omitempty"`
+	AllowChannelMember     bool           `json:"allow_channel_member,omitempty"`
+	AllowCreator           bool           `json:"allow_creator,omitempty"`
+	TransferAccountability bool           `json:"transfer_accountability,omitempty"`
 }
 
 // DiscardPendingByChannel removes control-plane actions that could create or
@@ -531,8 +565,63 @@ func (s *MonitorStore) PendingTargetIDs() ([]string, error) {
 	return out, nil
 }
 
+type MonitorPendingHandlers struct {
+	Audit func(ScheduleMutationAuditEvent) error
+}
+
+func monitorPendingAuditEvent(action MonitorPendingAction, status, jobID string, err error) ScheduleMutationAuditEvent {
+	event := ScheduleMutationAuditEvent{
+		ActionID:        action.ActionID,
+		Resource:        "monitor",
+		Action:          action.Action,
+		Status:          status,
+		GuildID:         strings.TrimSpace(action.GuildID),
+		JobID:           strings.TrimSpace(jobID),
+		ActorID:         strings.TrimSpace(action.ActorID),
+		ActorName:       strings.TrimSpace(action.ActorName),
+		Source:          strings.TrimSpace(action.Source),
+		OwnerChannelID:  strings.TrimSpace(action.ChannelID),
+		TargetChannelID: strings.TrimSpace(action.ChannelID),
+	}
+	if action.Job != nil {
+		event.GuildID = strings.TrimSpace(action.Job.GuildID)
+		event.OwnerChannelID = strings.TrimSpace(action.Job.ChannelID)
+		event.TargetChannelID = strings.TrimSpace(action.Job.ChannelID)
+	}
+	if action.Update != nil {
+		if action.Update.Name != nil {
+			event.ChangedFields = append(event.ChangedFields, "name")
+		}
+		if action.Update.Schedule != nil {
+			event.ChangedFields = append(event.ChangedFields, "schedule")
+		}
+		if action.Update.CheckPrompt != nil {
+			event.ChangedFields = append(event.ChangedFields, "check_prompt")
+		}
+		if action.Update.NotifyWhen != nil {
+			event.ChangedFields = append(event.ChangedFields, "notify_when")
+		}
+		if action.Update.Enabled != nil {
+			event.ChangedFields = append(event.ChangedFields, "enabled")
+		}
+	}
+	if err != nil {
+		event.Error = err.Error()
+	}
+	return event
+}
+
+func emitMonitorPendingAudit(handlers *MonitorPendingHandlers, action MonitorPendingAction, status, jobID string, err error) {
+	if handlers == nil || handlers.Audit == nil || strings.TrimSpace(action.ActionID) == "" {
+		return
+	}
+	if auditErr := handlers.Audit(monitorPendingAuditEvent(action, status, jobID, err)); auditErr != nil {
+		log.Printf("[monitor-ingest] audit action=%s status=%s: %v", action.ActionID, status, auditErr)
+	}
+}
+
 // IngestPending scans pending monitor actions and returns IDs whose next_run must be recalculated.
-func (s *MonitorStore) IngestPending() []string {
+func (s *MonitorStore) IngestPending(handlers *MonitorPendingHandlers) []string {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	dir := filepath.Join(filepath.Dir(s.path), "pending")
@@ -589,11 +678,15 @@ func (s *MonitorStore) IngestPending() []string {
 			job.NextRun = ""
 			job.ThreadID = ""
 			job.RunOnce = false
+			job.AccountableBy = job.CreatedBy
+			job.AccountableByID = job.CreatedByID
 			if err := s.Add(&job); err != nil {
 				log.Printf("[monitor-ingest] add job: %v", err)
+				emitMonitorPendingAudit(handlers, action, "rejected", "", err)
 				continue
 			}
 			recalcIDs = append(recalcIDs, job.ID)
+			emitMonitorPendingAudit(handlers, action, "applied", job.ID, nil)
 			log.Printf("[monitor-ingest] created job %s (%s)", job.ID, job.Name)
 		case "delete":
 			action.JobID = strings.TrimSpace(action.JobID)
@@ -605,19 +698,33 @@ func (s *MonitorStore) IngestPending() []string {
 			}
 			existing, ok := s.Get(action.JobID)
 			if !ok {
+				err := fmt.Errorf("monitor not found")
 				log.Printf("[monitor-ingest] %s: delete skipped — job %s not found", entry.Name(), action.JobID)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				os.Remove(path)
 				continue
 			}
 			if existing.ChannelID != action.ChannelID {
 				log.Printf("[monitor-ingest] %s: delete blocked — job %s belongs to channel %s, not %s", entry.Name(), action.JobID, existing.ChannelID, action.ChannelID)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, fmt.Errorf("monitor belongs to a different channel"))
+				os.Remove(path)
+				continue
+			}
+			actorID := strings.TrimSpace(action.ActorID)
+			creatorID := strings.TrimSpace(existing.CreatedByID)
+			if actorID == "" || (!action.CanManageChannel && (!action.AllowCreator || creatorID == "" || creatorID != actorID)) {
+				err := fmt.Errorf("monitor deletion requires its creator or a channel manager")
+				log.Printf("[monitor-ingest] delete job %s: %v", action.JobID, err)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				os.Remove(path)
 				continue
 			}
 			if err := s.Remove(action.JobID); err != nil {
 				log.Printf("[monitor-ingest] remove job %s: %v", action.JobID, err)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				continue
 			}
+			emitMonitorPendingAudit(handlers, action, "applied", action.JobID, nil)
 		case "update":
 			action.JobID = strings.TrimSpace(action.JobID)
 			action.ChannelID = strings.TrimSpace(action.ChannelID)
@@ -628,32 +735,65 @@ func (s *MonitorStore) IngestPending() []string {
 			}
 			existing, ok := s.Get(action.JobID)
 			if !ok {
+				err := fmt.Errorf("monitor not found")
 				log.Printf("[monitor-ingest] %s: update skipped — job %s not found", entry.Name(), action.JobID)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				os.Remove(path)
 				continue
 			}
 			if existing.ChannelID != action.ChannelID {
 				log.Printf("[monitor-ingest] %s: update blocked — job %s belongs to channel %s, not %s", entry.Name(), action.JobID, existing.ChannelID, action.ChannelID)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, fmt.Errorf("monitor belongs to a different channel"))
 				os.Remove(path)
 				continue
 			}
+			actorID := strings.TrimSpace(action.ActorID)
+			if actorID == "" || (!action.CanManageChannel && !action.AllowChannelMember) {
+				err := fmt.Errorf("monitor update requires channel policy authorization")
+				log.Printf("[monitor-ingest] update job %s: %v", action.JobID, err)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
+				os.Remove(path)
+				continue
+			}
+			wasEnabled := existing.Enabled
 			recalc, err := ApplyMonitorUpdate(existing, *action.Update)
 			if err != nil {
 				log.Printf("[monitor-ingest] %s: update job %s: %v", entry.Name(), action.JobID, err)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				os.Remove(path)
 				continue
 			}
+			if action.TransferAccountability && monitorUpdateTransfersAccountability(*action.Update, wasEnabled) {
+				actorName := strings.TrimSpace(action.ActorName)
+				if actorName == "" {
+					actorName = actorID
+				}
+				existing.AccountableBy = actorName
+				existing.AccountableByID = actorID
+				existing.LastModifiedBy = actorName
+				existing.LastModifiedByID = actorID
+				existing.LastModifiedAt = time.Now().Format(time.RFC3339)
+			}
 			if err := s.Update(existing); err != nil {
 				log.Printf("[monitor-ingest] update job %s: %v", action.JobID, err)
+				emitMonitorPendingAudit(handlers, action, "rejected", action.JobID, err)
 				continue
 			}
 			if recalc {
 				recalcIDs = append(recalcIDs, existing.ID)
 			}
+			emitMonitorPendingAudit(handlers, action, "applied", existing.ID, nil)
 		default:
 			log.Printf("[monitor-ingest] %s: unknown action %q", entry.Name(), action.Action)
 		}
 		os.Remove(path)
 	}
 	return recalcIDs
+}
+
+func monitorUpdateTransfersAccountability(update MonitorUpdate, wasEnabled bool) bool {
+	if update.Schedule != nil || update.CheckPrompt != nil || update.NotifyWhen != nil {
+		return true
+	}
+	return update.Enabled != nil && !wasEnabled && *update.Enabled
 }

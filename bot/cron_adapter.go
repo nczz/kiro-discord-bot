@@ -46,6 +46,13 @@ func (a *cronAdapter) UsageLimitRejection(guildID, userID string) (string, bool)
 	return a.bot.manager.UsageLimitRejection(guildID, userID)
 }
 
+func (a *cronAdapter) RecordScheduleMutationAudit(evt heartbeat.ScheduleMutationAuditEvent) error {
+	if a == nil || a.bot == nil {
+		return fmt.Errorf("cron audit adapter is unavailable")
+	}
+	return a.bot.recordScheduleMutationAudit(evt)
+}
+
 func (a *cronAdapter) RecordAgentUsage(agent *acp.Agent, job *heartbeat.CronJob, threadID, status string) {
 	if agent == nil || job == nil {
 		return
@@ -59,7 +66,7 @@ func (a *cronAdapter) RecordAgentUsage(agent *acp.Agent, job *heartbeat.CronJob,
 	if model == "" {
 		model = agent.CurrentModelID()
 	}
-	userID := job.CreatedByID
+	userID := job.AccountableUserID()
 	if userID == "" {
 		userID = job.MentionID
 	}
@@ -68,7 +75,7 @@ func (a *cronAdapter) RecordAgentUsage(agent *acp.Agent, job *heartbeat.CronJob,
 		ChannelID:     job.OwnerChannelID,
 		ThreadID:      threadID,
 		UserID:        userID,
-		Username:      job.CreatedBy,
+		Username:      job.AccountableUsername(),
 		MessageID:     job.ID,
 		Model:         model,
 		Engine:        agent.Dialect().String(),
@@ -91,7 +98,7 @@ func (a *cronAdapter) RecordAgentResponse(agent *acp.Agent, job *heartbeat.CronJ
 	if model == "" {
 		model = agent.CurrentModelID()
 	}
-	userID := job.CreatedByID
+	userID := job.AccountableUserID()
 	if userID == "" {
 		userID = job.MentionID
 	}
@@ -125,7 +132,7 @@ func (a *cronAdapter) RecordAgentResponse(agent *acp.Agent, job *heartbeat.CronJ
 		ParentChannelID: job.OwnerChannelID,
 		JobID:           job.ID,
 		UserID:          userID,
-		Username:        job.CreatedBy,
+		Username:        job.AccountableUsername(),
 		Source:          source,
 		Status:          status,
 		Content:         content,
@@ -349,7 +356,7 @@ func (a *cronAdapter) recordCronToolAuditEvent(agent *acp.Agent, job *heartbeat.
 	if job.OneShot {
 		source = "reminder"
 	}
-	userID := job.CreatedByID
+	userID := job.AccountableUserID()
 	if userID == "" {
 		userID = job.MentionID
 	}
@@ -370,7 +377,7 @@ func (a *cronAdapter) recordCronToolAuditEvent(agent *acp.Agent, job *heartbeat.
 		ParentChannelID: job.OwnerChannelID,
 		JobID:           job.ID,
 		UserID:          userID,
-		Username:        job.CreatedBy,
+		Username:        job.AccountableUsername(),
 		Source:          source,
 		Status:          evt.Status,
 		Command:         evt.Title,

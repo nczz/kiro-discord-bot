@@ -71,14 +71,14 @@ Scheduler 會在每次操作 control 時重新驗證權限。Agent-backed remind
 
 ## 進階：MCP 建立的排程
 
-Agent 只有在 channel policy 允許對應 bot-tools 時才能管理排程。List 與 mutation tools 需要已驗證的本地 Discord requester context。建立、更新或刪除 recurring cron 需要 channel management permission；reminder 建立者可列出、更新或刪除自己的 reminders。Monitor bot-tools 另外要求 requester 對目標頻道具備 Discord Manage Channels 權限：
+Agent 只有在 channel policy 暴露對應 bot-tools 時才能管理排程。Tool exposure 會把一般使用權授予該 owner channel 內每位具有已驗證本地 Discord 身分的成員：成員可跨 creator 列出、建立與更新 recurring cron jobs、reminders 與 monitors。Reminder 只有在 requester 可查看 delivery target 時才會列出，包含 private-thread membership 檢查。Remote A2A task 與 scheduled/background agent 不具這項權限。Delete tools 仍預設關閉；即使暴露，也只允許 immutable creator 或 channel manager：
 
 - `bot_create_reminder`：建立一次性 reminder，例如「10 分鐘後」或「明天 09:00」。
 - `bot_update_reminder`：修改尚未執行 reminder 的 name、未來 delivery time、content、enabled state 或 mentioned user。呼叫只會先排入更新；scheduler 通常在 60 秒內套用。
 - `bot_create_cron`：建立每次都應公開貼結果的 recurring job。
 - `bot_create_monitor`：建立只有 `notify_when` 命中才公開發訊的 recurring background check。
 
-Create、update、delete 都會先寫成 pending action，再由 bot maintenance loop 套用到 slash commands 共用的 channel-scoped store。若已驗證 requester 不是 reminder 建立者或 channel manager、delivery target 不同，或 reminder 已開始執行，更新會被拒絕。
+Create、update、delete 都會先寫成 pending action。排入 queue 前，bot 會同步記錄 authenticated actor、action ID、resource、operation 與 changed fields；audit 寫入失敗就拒絕呼叫。Maintenance loop 會重新驗證 scope 與 running state，套用到 slash commands 共用的 channel-scoped store，並記錄 applied 或 rejected。Immutable creator 保留作為 provenance；最後修改執行內容／時間或恢復啟用的成員，承擔後續 usage。Slash commands、buttons 與 WebShare 保留原本 manager/creator 授權，不會被這個 MCP-only 契約放寬。
 
 靜默 monitor check 期間，bot-tools write actions 會被停用。Agent 可以讀取已授權內容，但不能排入 Discord egress、cron/reminder 變更、monitor 變更或 persistent memory write；bot 只會在解析 monitor JSON result 後自行決定是否通知。
 

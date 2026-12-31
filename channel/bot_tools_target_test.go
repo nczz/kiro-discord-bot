@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/nczz/kiro-discord-bot/internal/channelmeta"
 )
 
 func TestBotToolsRequesterPermissionsUsesThreadParentFallback(t *testing.T) {
@@ -42,6 +43,65 @@ func TestBotToolsRequesterPermissionsUsesThreadParentFallback(t *testing.T) {
 	canManageChannel, canManageGuild := botToolsRequesterPermissions(ds, "gm-1", "thread-1", "", parseDiscordUserIDSet("gm-1"))
 	if !canManageChannel || !canManageGuild {
 		t.Fatal("GM should receive channel and guild bot-tools authority")
+	}
+}
+
+func TestBotToolsVisibleScheduleTargetsExcludesPrivateThreadNonMembers(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "bot-tools-targets", "channel-1.json")
+	if err := os.MkdirAll(filepath.Join(dir, "cron"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	rawJobs := `{
+		"public":{"owner_channel_id":"channel-1","channel_id":"public-1","one_shot":true},
+		"legacy-public":{"channel_id":"legacy-public","one_shot":true},
+		"private-member":{"owner_channel_id":"channel-1","channel_id":"private-member","one_shot":true},
+		"private-hidden":{"owner_channel_id":"channel-1","channel_id":"private-hidden","one_shot":true}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "cron", "cron.json"), []byte(rawJobs), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := channelmeta.Upsert(dir, channelmeta.Entry{
+		ID: "legacy-public", GuildID: "guild-1", Type: "thread", ParentChannelID: "channel-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ds := &discordgo.Session{State: discordgo.NewState(), Ratelimiter: discordgo.NewRatelimiter()}
+	ds.State.User = &discordgo.User{ID: "bot-1", Bot: true}
+	base := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionSendMessagesInThreads)
+	if err := ds.State.GuildAdd(&discordgo.Guild{
+		ID: "guild-1", Roles: []*discordgo.Role{{ID: "guild-1", Name: "@everyone", Permissions: base}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.State.MemberAdd(&discordgo.Member{GuildID: "guild-1", User: &discordgo.User{ID: "user-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range []*discordgo.Channel{
+		{ID: "channel-1", GuildID: "guild-1", Type: discordgo.ChannelTypeGuildText},
+		{ID: "public-1", GuildID: "guild-1", ParentID: "channel-1", Type: discordgo.ChannelTypeGuildPublicThread},
+		{ID: "legacy-public", GuildID: "guild-1", ParentID: "channel-1", Type: discordgo.ChannelTypeGuildPublicThread},
+		{ID: "private-member", GuildID: "guild-1", ParentID: "channel-1", Type: discordgo.ChannelTypeGuildPrivateThread, Members: []*discordgo.ThreadMember{{ID: "private-member", UserID: "user-1"}}},
+		{ID: "private-hidden", GuildID: "guild-1", ParentID: "channel-1", Type: discordgo.ChannelTypeGuildPrivateThread, Members: []*discordgo.ThreadMember{}},
+	} {
+		if err := ds.State.ChannelAdd(channel); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	visible := botToolsVisibleScheduleTargets(ds, "user-1", "channel-1", "public-1", statePath)
+	got := make(map[string]bool, len(visible))
+	for _, targetID := range visible {
+		got[targetID] = true
+	}
+	for _, want := range []string{"channel-1", "public-1", "legacy-public", "private-member"} {
+		if !got[want] {
+			t.Fatalf("visible targets %v missing %s", visible, want)
+		}
+	}
+	if got["private-hidden"] {
+		t.Fatalf("private non-member target leaked into visibility set: %v", visible)
 	}
 }
 

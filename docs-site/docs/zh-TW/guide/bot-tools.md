@@ -62,7 +62,7 @@
 | `bot_skills_server_disable` / `bot_skills_server_remove` / `bot_skills_server_restore` / `bot_skills_server_rollback` | Write/admin | 管理 server-wide skills；預設關閉且 server-management scoped。 |
 
 
-Monitor tools 還有 manager gate：即使 channel policy 已啟用工具，`bot_list_monitor`、`bot_create_monitor`、`bot_update_monitor` 與 `bot_delete_monitor` 仍要求已驗證 Discord requester 對目標頻道具備 Manage Channels 權限。
+排程工具是否暴露，就是一般頻道使用的授權邊界。Channel policy 暴露對應的 `bot_list_*`、`bot_create_*` 或 `bot_update_*` 後，任何透過該頻道 agent 發話、且具有已驗證本地 Discord 身分的成員，都可以列出、建立或更新該頻道的 cron jobs、reminders 與 monitors。具破壞性的 delete tools 仍預設關閉；即使暴露，刪除仍只允許 immutable creator 或 channel manager。
 
 `/audit <prompt>` 會暫時只授權 `bot_query_audit` 給私密 audit investigation agent。該 agent 不能使用一般 Discord egress tools。
 
@@ -70,7 +70,9 @@ Monitor tools 還有 manager gate：即使 channel policy 已啟用工具，`bot
 
 `bot-tools` session 會綁定目前 channel 或 thread target。工具呼叫若嘗試操作其他 channel，會回傳 channel-scope error。
 
-Recurring cron administration 會正規化到 parent owner channel。一次性 reminder 會同時保存 owner 與 exact current delivery target。`bot_list_cron` 與 `/cron-list` 使用相同 aggregate 規則：parent target 包含投遞到 child threads 的 reminders；thread target 則包含 parent recurring jobs 與投遞到 exact thread 的 reminders。Channel manager 可看完整 scoped inventory；一般 requester 只看得到自己的 reminders。List 與 mutation tools 需要已驗證的本地 Discord context。Recurring mutations 只允許 manager；reminder 建立者可從 parent aggregate 或 exact delivery thread 更新、刪除自己的 reminder。
+Recurring cron administration 會正規化到 parent owner channel。一次性 reminder 會同時保存 owner 與 exact delivery target。MCP 排程列表以 owner scope 在不同 creator 間共享，但只有 requester 能查看 delivery channel/thread 時才會包含該 reminder；private-thread reminder 因此仍要求 private-thread membership 或 Discord thread-management permission。List/create/update 必須具有已驗證的本地 Discord context，remote A2A 與背景 scheduled-agent context 一律拒絕。共享更新不會改寫 immutable creator；最後實際改變執行內容、時間或恢復啟用的成員，會承擔後續 usage。Delete 仍只允許 creator 或 channel manager。
+
+這個 MCP 契約不會放寬 Discord slash commands、buttons 或 WebShare controls；那些 surface 保留既有 creator/manager 規則與 thread-local 顯示。每筆已接受的 MCP 排程 mutation 都必須先持久化包含 authenticated actor 與 action ID 的 `bot_schedule_change_queued` audit event；scheduler 套用時再記錄 `bot_schedule_change_applied` 或 `bot_schedule_change_rejected`。Audit 無法持久化時，MCP mutation 不會進入 queue。
 
 Persistent memory 是 parent-channel scope。`bot_memory_add` 只在使用者明確說「記住」時預設可用，會拒絕看似 secret 的文字，透過 pending bot-side queue 寫入，並在 main bot 套用前先記錄 audit event。`bot_memory_remove` 與 `bot_memory_clear` 預設不啟用。
 
